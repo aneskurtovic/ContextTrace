@@ -5,11 +5,9 @@ ContextTrace supports the persisted, on-disk session formats written by:
 - **Codex CLI** under `sessions` and `archived_sessions`;
 - **Claude Code** under its `projects` directory.
 
-Those are the product surfaces this repository's adapters parse. They are not
-the same thing as a command's machine-readable stdout. Codex `exec --json`,
-Codex app-server JSONL, and Claude Code `--output-format stream-json` need
-separate adapters and are not included in the persisted-transcript support
-claim.
+These adapters reconstruct context from persisted sessions. The
+[explicit stream importer](STREAM-IMPORTS.md) reads saved Codex `exec --json`,
+app-server notifications and Claude Code `--output-format stream-json` as timelines.
 
 ## What “supported” means
 
@@ -77,6 +75,52 @@ The versions listed above are backed by reviewed persisted captures; they are
 historical evidence, not the latest installed versions. A release
 may claim a producer version only when a redacted persisted capture or an
 equivalent reviewed local corpus is available.
+
+## Compatibility review on 2026-11-27
+
+This audit covers changes since the Codex 0.161.0 and Claude Code 2.1.294
+review, focusing on changes that can alter saved context, command
+records, usage, discovery or explicit import. The latest public versions
+checked were Codex **0.172.0** and Claude Code **2.1.332**. Windows
+`--version` reported Codex **0.171.0** and Claude Code **2.1.331**.
+[Codex releases](https://github.com/openai/codex/releases/tag/rust-v0.172.0)
+[Claude Code releases](https://github.com/anthropics/claude-code/releases/tag/v2.1.332)
+
+| Surface | Evidence and change |
+|---|---|
+| Codex saved rollouts | The local corpus included 54 sessions from 0.170.0 through 0.172.0, including four 0.172.0 sessions. Their settings, response items and per-response telemetry already parsed. The update preserves the cache-write bucket within the reported prompt total and renders structured tool-search results. The nonzero cache-write and tool-search cases use synthetic contracts from the pinned protocol. |
+| Claude saved transcripts | The local corpus included 19 sessions up through 2.1.326. Request journal rows, session ownership, tool tracking and the model-consent notice are recognized. Deferred-tool bookkeeping stays out of context composition. The command regression combines older wrapped records with the structured `system/local_command` form, using the installed 2.1.331 producer to verify replay and display-only behavior. |
+| Codex exec and app-server | The exec item contract was checked against 0.172.0 source. The installed Codex 0.171.0 binary generated a public app-server schema with 89 notification names and 19 thread item types, all represented in the importer. Added timeline coverage for tool results, mixed user input, and lifecycle notices. |
+| Claude stdout | SDK message definitions and the installed producer identify command output, command-list changes, task lifecycle and reset notifications. The command output envelope bypasses model-request usage accounting. The 2.1.332 fixture is synthetic. |
+
+The adapters identify commands by their persisted envelopes. This covers
+built-in commands and names supplied by
+skills, plugins and MCP when the producer writes the same envelope. Claude
+command rows have a **Command** type in Conversation and `ct transcript`.
+Model-visible rows contribute context and leave the driving human prompt
+identified separately. Display-only rows remain readable in Conversation.
+MCP skill names, completion and navigation changes are handled by the producer.
+ContextTrace can inspect activity present in the saved records.
+[Codex command reference](https://learn.chatgpt.com/docs/developer-commands?surface=cli)
+[Claude command reference](https://code.claude.com/docs/en/commands)
+
+Codex 0.172.0 adds transcript links, command argument completion and
+noninteractive resume changes. The installed command help still exposes
+`codex resume <SESSION_ID> --cd <directory>` and `claude --resume <sessionId>`,
+the existing native launch forms. Cloud-only sessions, feature-gated
+transcript shapes, and real-agent restoration still need acceptance evidence.
+Codex 0.171.0 adds GPT-6.2 models. Model names and producer-reported usage can
+already be read dynamically. The compatibility pass did not certify their
+tokenizer or prices.
+[Codex 0.171.0 release](https://github.com/openai/codex/releases/tag/rust-v0.171.0)
+[Codex 0.172.0 release](https://github.com/openai/codex/releases/tag/rust-v0.172.0)
+
+The baseline `ct doctor --dir --json` scan reported 685 unrecognised records
+across 73 sessions. All warnings came from six Claude record types. The scan
+with the updated development CLI covered 74 sessions and 43,280 records,
+with zero unrecognised records and zero unreadable files. The active local
+corpus grew by one Codex session between runs. This is local development
+evidence.
 
 Unknown Codex `event_msg` and Claude `system` subtypes produce fidelity
 warnings even when their outer envelopes are known. Only explicitly supported

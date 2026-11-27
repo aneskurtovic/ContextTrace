@@ -3056,6 +3056,7 @@ const TRANSCRIPT_KIND_LABELS: Record<TranscriptKind, string> = {
   toolCall: "Tool call",
   toolResult: "Tool result",
   injection: "Injected",
+  command: "Command",
   compaction: "Compaction",
 };
 

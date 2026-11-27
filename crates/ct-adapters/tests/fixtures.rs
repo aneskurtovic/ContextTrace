@@ -136,6 +136,66 @@ fn real_current_captures_preserve_versions_usage_and_source_positions() {
 }
 
 #[test]
+fn codex_preserves_cache_writes_and_renders_structured_tool_search_results() {
+    let adapter = CodexAdapter::new();
+    let path = fixture("codex", "upstream-0.172.0.jsonl");
+    let session = adapter
+        .load(&descriptor(path.clone(), AgentKind::Codex, "fixture-172"))
+        .unwrap();
+    assert_eq!(session.unrecognised_total(), 0);
+    let turn = session.turn(TurnNumber::FIRST).unwrap();
+    assert_eq!(turn.prompt_tokens(), Some(200));
+    assert_eq!(turn.usage.input, Some(90));
+    assert_eq!(turn.usage.cache_read, Some(80));
+    assert_eq!(turn.usage.cache_creation, Some(30));
+
+    let result = session
+        .events()
+        .iter()
+        .find(|event| event.raw_type == "response_item/tool_search_output")
+        .unwrap();
+    assert!(
+        matches!(&result.kind, EventKind::ToolResult { call_id: Some(id), char_len, .. }
+        if id == "search" && *char_len > 0)
+    );
+    let raw = std::fs::read_to_string(path).unwrap();
+    let line = raw.lines().nth(result.source.line_no as usize - 1).unwrap();
+    assert!(adapter
+        .transcript_text(line)
+        .unwrap()
+        .contains("fixture_reader"));
+}
+
+#[test]
+fn claude_command_and_request_records_preserve_prompt_membership() {
+    let adapter = ClaudeCodeAdapter::new();
+    let session = adapter
+        .load(&descriptor(
+            fixture("claude_code", "upstream-2.1.331.jsonl"),
+            AgentKind::ClaudeCode,
+            "fixture-331",
+        ))
+        .unwrap();
+    assert_eq!(session.unrecognised_total(), 0);
+    assert_eq!(session.turn_count(), 1);
+    let context = adapter
+        .reconstruct(&session, TurnNumber::FIRST, &HeuristicEstimator::for_code())
+        .unwrap();
+    let lines: Vec<_> = context
+        .items
+        .iter()
+        .filter_map(|item| item.provenance.source.map(|source| source.line_no))
+        .collect();
+    assert_eq!(lines, [2, 3, 4]);
+    assert_eq!(context.items[0].category, ContextCategory::CurrentPrompt);
+    assert_eq!(context.items[2].label, "/context");
+    assert!(
+        matches!(&session.events()[4].kind, EventKind::SessionEvent { subtype }
+        if subtype == "local_command")
+    );
+}
+
+#[test]
 fn opaque_context_compaction_keeps_history_until_a_recorded_replacement_boundary() {
     let path = std::env::temp_dir().join(format!(
         "ct-context-compaction-{}.jsonl",

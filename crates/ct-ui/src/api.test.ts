@@ -115,6 +115,14 @@ describe('file and toast activation IPC contracts', () => {
 });
 
 describe('transcript block IPC contracts', () => {
+  it('accepts a command entry with display-only output', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const page = demoTranscript(0, 1);
+    const command = { ...page.entries[0], kind: 'command', text: 'Command output', chars: null };
+    invoke.mockResolvedValueOnce({ ...page, entries: [command] });
+    await expect(getTranscript('claude-code', 'fixture')).resolves.toMatchObject({ entries: [command] });
+  });
+
   it('validates each split block rather than accepting a malformed nested payload', async () => {
     (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
     const page = demoTranscript(0, 1);

@@ -1,0 +1,7 @@
+{"method":"thread/started","params":{"thread":{"id":"app-fixture"}}}
+{"method":"thread/settings/updated","params":{"threadId":"app-fixture"}}
+{"method":"hook/completed","params":{"threadId":"app-fixture"}}
+{"method":"item/completed","params":{"threadId":"app-fixture","item":{"id":"input","type":"userMessage","content":[{"type":"text","text":"Review","text_elements":[]},{"type":"localAudio","path":"fixture.wav"},{"type":"skill","name":"fixture","path":"fixture/SKILL.md"}]}}}
+{"method":"item/completed","params":{"threadId":"app-fixture","item":{"id":"dynamic","type":"dynamicToolCall","tool":"lookup","status":"completed","success":true,"contentItems":[{"type":"inputText","text":"Example"},{"type":"inputImage","imageUrl":"fixture-image"}]}}}
+{"method":"item/completed","params":{"threadId":"app-fixture","item":{"id":"compact","type":"contextCompaction"}}}
+{"method":"item/fixtureFutureNotification","params":{"threadId":"app-fixture"}}

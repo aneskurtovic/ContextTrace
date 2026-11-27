@@ -65,6 +65,66 @@ fn each_surface_imports_only_its_own_contract_and_preserves_usage_scope() {
         .import(&fixture("claude-stream-2.1.293.jsonl"))
         .is_err());
 }
+
+#[test]
+fn recent_stream_contracts_keep_presentation_events_and_report_future_types() {
+    let exec_path = fixture("codex-exec-0.172.0.jsonl");
+    let exec = StreamAdapter::new(
+        exec_path.parent().unwrap(),
+        StreamSurface::CodexExec,
+        "0.172.0",
+    )
+    .import(&exec_path)
+    .unwrap();
+    assert_eq!(exec.session.unrecognised_total(), 0);
+    assert_eq!(exec.usage[0].reported["cache_write_input_tokens"], 20);
+    assert_eq!(exec.usage[0].scope, "turn-aggregate");
+    assert!(exec
+        .session
+        .events()
+        .iter()
+        .any(|event| matches!(&event.kind,
+        EventKind::ToolResult { tool: Some(tool), char_len: 7, is_error: false, .. }
+        if tool == "lookup")));
+
+    let app_path = fixture("codex-app-server-0.171.0.jsonl");
+    let app = StreamAdapter::new(
+        app_path.parent().unwrap(),
+        StreamSurface::CodexAppServer,
+        "0.171.0",
+    )
+    .import(&app_path)
+    .unwrap();
+    assert_eq!(app.session.unrecognised_total(), 1);
+    assert!(app
+        .session
+        .events()
+        .iter()
+        .any(|event| matches!(&event.kind,
+        EventKind::Message { preview, char_len: 6, .. } if preview.contains("[audio]"))));
+    assert_eq!(app.session.turn_count(), 0);
+
+    let claude_path = fixture("claude-stream-2.1.332.jsonl");
+    let claude = StreamAdapter::new(
+        claude_path.parent().unwrap(),
+        StreamSurface::ClaudeStream,
+        "2.1.332",
+    )
+    .import(&claude_path)
+    .unwrap();
+    assert_eq!(claude.session.unrecognised_total(), 1);
+    assert!(
+        claude.usage.is_empty(),
+        "local command output is not a model response"
+    );
+    assert!(claude
+        .session
+        .events()
+        .iter()
+        .any(|event| matches!(&event.kind,
+        EventKind::SessionEvent { subtype } if subtype == "conversation_reset")));
+    assert_eq!(claude.session.turn_count(), 0);
+}
 fn temporary(name: &str, text: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("ct-stream-{}-{name}.jsonl", std::process::id()));
     std::fs::write(&p, text).unwrap();

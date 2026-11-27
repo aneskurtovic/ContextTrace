@@ -263,6 +263,17 @@ fn response_item_text(payload: &Value) -> Option<String> {
     for key in ["arguments", "input"] {
         if let Some(text) = payload.get(key).and_then(Value::as_str) {
             parts.push(text.to_string());
+        } else if let Some(value @ (Value::Object(_) | Value::Array(_))) = payload.get(key) {
+            parts.push(value.to_string());
+        }
+    }
+
+    if matches!(
+        payload.get("type").and_then(Value::as_str),
+        Some("additional_tools" | "tool_search_output")
+    ) {
+        if let Some(tools) = payload.get("tools").and_then(Value::as_array) {
+            parts.push(serde_json::to_string(tools).ok()?);
         }
     }
 
@@ -915,9 +926,8 @@ fn response_item_measurement(
             }
             payload.get("content")?
         }
-        Some("function_call_output")
-        | Some("custom_tool_call_output")
-        | Some("tool_search_output") => payload.get("output")?,
+        Some("function_call_output" | "custom_tool_call_output") => payload.get("output")?,
+        Some("tool_search_output") => payload.get("tools").or_else(|| payload.get("output"))?,
         Some("web_search_call") => payload.get("action")?,
         Some("reasoning") => {
             // Both fields are replayed. Hashing the complete item would also
@@ -1223,13 +1233,22 @@ fn translate_event_msg(
                 metadata.context_window = window;
             }
             let input = u32_field(last, "input_tokens");
-            let cached = u32_field(last, "cached_input_tokens");
-            // Normalize OpenAI's inclusive input total to the domain's
-            // disjoint fresh/read/write buckets. Reject inconsistent splits.
-            let cache_read = cached.filter(|cached| input.is_some_and(|input| *cached <= input));
+            let cache_read = u32_field(last, "cached_input_tokens");
+            let cache_creation = u32_field(last, "cache_write_input_tokens");
+            // The total already includes cache reads and writes.
+            let split = input.and_then(|input| {
+                input
+                    .checked_sub(cache_read.unwrap_or(0))?
+                    .checked_sub(cache_creation.unwrap_or(0))
+            });
+            let (cache_read, cache_creation) = if split.is_some() {
+                (cache_read, cache_creation)
+            } else {
+                (None, None)
+            };
             EventKind::TokenReport(TokenUsage {
-                input: input.map(|input| input - cache_read.unwrap_or(0)),
-                cache_creation: None,
+                input: split.or(input),
+                cache_creation,
                 cache_read,
                 output: u32_field(last, "output_tokens"),
                 reasoning: u32_field(last, "reasoning_output_tokens"),

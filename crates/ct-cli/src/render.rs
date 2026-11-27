@@ -343,6 +343,7 @@ fn transcript_kind(kind: TranscriptKind) -> &'static str {
         TranscriptKind::ToolCall => "tool call",
         TranscriptKind::ToolResult => "tool result",
         TranscriptKind::Injection => "injected",
+        TranscriptKind::Command => "command",
         TranscriptKind::Compaction => "compaction",
     }
 }

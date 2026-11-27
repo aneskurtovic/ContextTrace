@@ -1,0 +1,13 @@
+{"type":"session-owner","accountUuid":"synthetic-account","organizationUuid":"synthetic-org","sessionId":"synthetic-session"}
+{"type":"user","uuid":"user","parentUuid":null,"version":"2.1.331","message":{"role":"user","content":"Please review the fictional session."}}
+{"type":"user","uuid":"legacy","parentUuid":"user","message":{"role":"user","content":[{"type":"text","text":"<command-name>/context</command-name>"}]}}
+{"type":"system","subtype":"local_command","uuid":"command","parentUuid":"legacy","content":"<local-command-stdout>Context details</local-command-stdout>","commandRun":{"command":"context","args":""}}
+{"type":"system","subtype":"local_command","uuid":"display","parentUuid":"command","content":"<local-command-stdout>Display only</local-command-stdout>","isDisplayOnly":true}
+{"type":"system","subtype":"model_consent_fallback","uuid":"fallback","parentUuid":"display","content":"Switched models","fallbackModel":"synthetic-model"}
+{"type":"attachment","uuid":"tools","parentUuid":"fallback","attachment":{"type":"deferred_tools_record","entries":[{"name":"fixture_reader"}]}}
+{"type":"api-request-shape","shapeHash":"shape","shape":{"system":[],"tools":[]}}
+{"type":"api-request-blob","hash":"blob","message":{"role":"user","content":"Fictional request journal input"}}
+{"type":"api-request","id":"journal-request","shapeHash":"shape","tail":["blob"],"keep":0}
+{"type":"api-request-resumed","sessionId":"synthetic-session"}
+{"type":"tools-used","tools":["fixture_reader"]}
+{"type":"assistant","uuid":"assistant","parentUuid":"tools","requestId":"turn","message":{"id":"msg","model":"synthetic-model","role":"assistant","content":[{"type":"text","text":"Done"}],"usage":{"input_tokens":120,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":10}}}

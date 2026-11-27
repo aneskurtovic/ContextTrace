@@ -176,11 +176,9 @@ impl StreamAdapter {
                                     .and_then(Value::as_u64)
                                     .and_then(|n| n.try_into().ok());
                             }
-                            "turn/completed"
-                            | "item/started"
-                            | "item/agentMessage/delta"
-                            | "item/reasoning/summaryTextDelta"
-                            | "item/commandExecution/outputDelta" => kind = lifecycle(&raw_type),
+                            method if APP_SERVER_NOTIFICATIONS.contains(&method) => {
+                                kind = lifecycle(&raw_type)
+                            }
                             "rpc-response"
                                 if v.get("id").is_some()
                                     && (v.get("result").is_some() || v.get("error").is_some()) =>
@@ -200,6 +198,10 @@ impl StreamAdapter {
                                     inconsistent |= version != self.version;
                                 }
                                 metadata.model = string(v, "model").map(str::to_owned);
+                            } else if string(v, "subtype")
+                                .is_some_and(|subtype| CLAUDE_SYSTEM_NOTICES.contains(&subtype))
+                            {
+                                kind = lifecycle(&raw_type);
                             }
                         }
                         "assistant" | "user" => {
@@ -207,6 +209,11 @@ impl StreamAdapter {
                             // visible without folding its content/usage into the parent.
                             if v.get("parent_tool_use_id").is_some_and(|x| !x.is_null()) {
                                 kind = lifecycle("subagent-message");
+                            } else if raw_type == "assistant"
+                                && string(v, "local_command_source").is_some()
+                            {
+                                raw_type = "assistant/local_command".into();
+                                kind = lifecycle("local_command");
                             } else {
                                 let message = &v["message"];
                                 let mut kinds = claude_message(message, &raw_type);
@@ -234,7 +241,10 @@ impl StreamAdapter {
                                 });
                             }
                         }
-                        "rate_limit_event" => kind = lifecycle(&raw_type),
+                        "rate_limit_event" | "tool_progress" | "auth_status"
+                        | "tool_use_summary" | "prompt_suggestion" | "conversation_reset" => {
+                            kind = lifecycle(&raw_type)
+                        }
                         // Deltas are presentation fragments, not additional
                         // finalized messages. Unknown nested events still warn.
                         "stream_event" => {
@@ -314,6 +324,128 @@ impl StreamAdapter {
             limitations:vec!["This is a presentation timeline, not persisted request history; context reconstruction and exact recount are unavailable.".into(),"Usage scopes are retained separately; turn/session aggregates and repeated snapshots are not added or treated as prompt sizes.".into()]})
     }
 }
+// Presentation notifications from the Codex app-server generated schema.
+// Keep exact names so a new protocol method remains visible in diagnostics.
+const APP_SERVER_NOTIFICATIONS: &[&str] = &[
+    "error",
+    "warning",
+    "guardianWarning",
+    "deprecationNotice",
+    "configWarning",
+    "thread/status/changed",
+    "thread/readState/changed",
+    "thread/archived",
+    "thread/deleted",
+    "thread/unarchived",
+    "thread/closed",
+    "thread/reverted",
+    "thread/name/updated",
+    "thread/section/changed",
+    "thread/attachment/updated",
+    "thread/goal/updated",
+    "thread/goal/cleared",
+    "thread/prediction/updated",
+    "thread/queue/changed",
+    "thread/project/updated",
+    "thread/settings/updated",
+    "thread/environment/connected",
+    "thread/environment/disconnected",
+    "thread/search/partial",
+    "thread/compacted",
+    "turn/completed",
+    "turn/diff/updated",
+    "turn/plan/updated",
+    "turn/moderationMetadata",
+    "hook/started",
+    "hook/completed",
+    "item/started",
+    "item/agentMessage/delta",
+    "item/plan/delta",
+    "item/commandExecution/outputDelta",
+    "item/commandExecution/terminalInteraction",
+    "item/fileChange/outputDelta",
+    "item/fileChange/patchUpdated",
+    "item/mcpToolCall/progress",
+    "item/reasoning/summaryTextDelta",
+    "item/reasoning/summaryPartAdded",
+    "item/reasoning/textDelta",
+    "item/autoApprovalReview/started",
+    "item/autoApprovalReview/completed",
+    "autoApprovalReview/strictReviewRequired",
+    "rawResponseItem/completed",
+    "rawResponse/completed",
+    "mcpServer/oauthLogin/completed",
+    "mcpServer/startupStatus/updated",
+    "mcpServer/event/stream/notification",
+    "serverRequest/resolved",
+    "command/exec/outputDelta",
+    "process/outputDelta",
+    "process/exited",
+    "account/updated",
+    "account/gatewayOAuth/changed",
+    "account/rateLimits/updated",
+    "account/login/completed",
+    "app/list/updated",
+    "remoteControl/status/changed",
+    "externalAgentConfig/import/progress",
+    "externalAgentConfig/import/completed",
+    "project/changed",
+    "skills/changed",
+    "fs/changed",
+    "model/rerouted",
+    "model/verification",
+    "modelProvider/authRecoveryStarted",
+    "modelProvider/authRecoveryCompleted",
+    "model/safetyBuffering/updated",
+    "fuzzyFileSearch/sessionUpdated",
+    "fuzzyFileSearch/sessionCompleted",
+    "thread/realtime/started",
+    "thread/realtime/itemAdded",
+    "thread/realtime/item/started",
+    "thread/realtime/item/transcript/delta",
+    "thread/realtime/item/completed",
+    "thread/realtime/transcript/delta",
+    "thread/realtime/transcript/done",
+    "thread/realtime/outputAudio/delta",
+    "thread/realtime/sdp",
+    "thread/realtime/error",
+    "thread/realtime/closed",
+    "windows/worldWritableWarning",
+    "windowsSandbox/setupCompleted",
+];
+
+const CLAUDE_SYSTEM_NOTICES: &[&str] = &[
+    "status",
+    "compact_boundary",
+    "local_command_output",
+    "commands_changed",
+    "task_started",
+    "task_progress",
+    "task_updated",
+    "task_notification",
+    "background_tasks_changed",
+    "hook_started",
+    "hook_progress",
+    "hook_response",
+    "api_retry",
+    "control_request_progress",
+    "informational",
+    "model_fallback",
+    "model_consent_fallback",
+    "model_refusal_fallback",
+    "model_refusal_no_fallback",
+    "plugin_install",
+    "permission_denied",
+    "worker_shutting_down",
+    "files_persisted",
+    "thinking_tokens",
+    "session_state_changed",
+    "notification",
+    "memory_recall",
+    "elicitation_complete",
+    "mirror_error",
+];
+
 fn string<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str()
 }
@@ -419,17 +551,29 @@ fn finalized(item: &Value, camel: bool, completed: &mut HashSet<String>) -> Even
             let Some(blocks) = item["content"].as_array() else {
                 return EventKind::Unrecognised;
             };
-            if blocks.iter().any(|b| string(b, "type") != Some("text")) {
-                return EventKind::Unrecognised;
+            let mut text = Vec::new();
+            let mut char_len = 0usize;
+            for block in blocks {
+                match string(block, "type") {
+                    Some("text") => {
+                        if let Some(value) = string(block, "text") {
+                            char_len = char_len.saturating_add(value.chars().count());
+                            text.push(value);
+                        }
+                    }
+                    Some("image" | "localImage") => text.push("[image]"),
+                    Some("audio" | "localAudio") => text.push("[audio]"),
+                    Some("skill" | "mention") => {
+                        text.push(string(block, "name").unwrap_or("[mention]"))
+                    }
+                    _ => return EventKind::Unrecognised,
+                }
             }
-            message(
-                MessageRole::User,
-                blocks
-                    .iter()
-                    .filter_map(|b| string(b, "text"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
+            EventKind::Message {
+                role: MessageRole::User,
+                preview: ct_domain::ports::truncate_chars(&text.join("\n"), 160),
+                char_len: char_len.min(u32::MAX as usize) as u32,
+            }
         }
         Some("reasoning") => {
             let chars = if camel {
@@ -464,14 +608,71 @@ fn finalized(item: &Value, camel: bool, completed: &mut HashSet<String>) -> Even
                 tool: Some("shell".into()),
                 call_id: Some(id.into()),
                 char_len: output.chars().count().min(u32::MAX as usize) as u32,
-                is_error: item
-                    .get(if camel { "exitCode" } else { "exit_code" })
-                    .and_then(Value::as_i64)
-                    .is_some_and(|x| x != 0),
+                is_error: matches!(string(item, "status"), Some("failed" | "declined"))
+                    || item
+                        .get(if camel { "exitCode" } else { "exit_code" })
+                        .and_then(Value::as_i64)
+                        .is_some_and(|x| x != 0),
             }
         }
+        Some("mcp_tool_call" | "mcpToolCall" | "dynamicToolCall" | "functionCallOutput") => {
+            let result = &item["result"];
+            let content = result
+                .get("content")
+                .or_else(|| item.get("contentItems"))
+                .or_else(|| item.get("output"));
+            let char_len = content.and_then(Value::as_array).map_or_else(
+                || {
+                    string(item, "output")
+                        .or_else(|| item.pointer("/error/message").and_then(Value::as_str))
+                        .map_or(0, |text| text.chars().count().min(u32::MAX as usize) as u32)
+                },
+                |blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(|block| string(block, "text"))
+                        .map(|text| text.chars().count())
+                        .sum::<usize>()
+                        .min(u32::MAX as usize) as u32
+                },
+            );
+            EventKind::ToolResult {
+                tool: string(item, "tool")
+                    .or_else(|| string(item, "name"))
+                    .map(str::to_owned),
+                call_id: Some(id.into()),
+                char_len,
+                is_error: string(item, "status") == Some("failed")
+                    || item.get("success").and_then(Value::as_bool) == Some(false)
+                    || item.get("error").is_some_and(|error| !error.is_null()),
+            }
+        }
+        Some("web_search" | "webSearch") => EventKind::ToolCall {
+            tool: "web_search".into(),
+            call_id: Some(id.into()),
+            char_len: string(item, "query")
+                .map_or(0, |q| q.chars().count().min(u32::MAX as usize) as u32),
+            target: string(item, "query").map(str::to_owned),
+            file_target: None,
+        },
         // These known presentation objects carry no literal request history.
-        Some("todo_list" | "plan" | "error") => lifecycle("presentation-item"),
+        Some(
+            kind @ ("todo_list"
+            | "plan"
+            | "error"
+            | "file_change"
+            | "fileChange"
+            | "collab_tool_call"
+            | "collabAgentToolCall"
+            | "subAgentActivity"
+            | "hookPrompt"
+            | "imageView"
+            | "imageGeneration"
+            | "sleep"
+            | "enteredReviewMode"
+            | "exitedReviewMode"
+            | "contextCompaction"),
+        ) => lifecycle(kind),
         _ => EventKind::Unrecognised,
     }
 }

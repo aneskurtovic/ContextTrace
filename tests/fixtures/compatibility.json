@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "last_reviewed": "2026-10-08",
+  "last_reviewed": "2026-11-27",
   "fixtures_are": "redacted synthetic parser contracts unless provenance says otherwise",
   "surfaces": {
     "codex-persisted-rollout": {
@@ -25,6 +25,56 @@
     }
   },
   "fixtures": [
+    {
+      "path": "tests/fixtures/codex/upstream-0.172.0.jsonl",
+      "agent": "codex",
+      "surface": "codex-persisted-rollout",
+      "producer_version": "0.172.0",
+      "provenance": "synthetic",
+      "verification": "pinned-upstream-contract",
+      "capabilities": ["tool-search-result", "cache-read-write-split", "thread-settings"]
+    },
+    {
+      "path": "tests/fixtures/claude_code/upstream-2.1.331.jsonl",
+      "agent": "claude-code",
+      "surface": "claude-persisted-transcript",
+      "producer_version": "2.1.331",
+      "provenance": "synthetic",
+      "verification": "installed-producer-and-local-shape-contract",
+      "capabilities": ["request-journal", "deferred-tool-bookkeeping", "local-command", "model-fallback"]
+    },
+    {
+      "path": "tests/fixtures/streams/codex-exec-0.172.0.jsonl",
+      "agent": "codex",
+      "surface": "codex-exec",
+      "producer_version": "0.172.0",
+      "provenance": "synthetic",
+      "verification": "pinned-upstream-contract",
+      "version_basis": "pinned-upstream",
+      "version_evidence": "rust-v0.172.0@3d86e43b075adeba2193ec5c22ac92f55afd82e6",
+      "capabilities": ["mcp-tool-result", "web-search", "file-change", "collab-tool", "scoped-usage"]
+    },
+    {
+      "path": "tests/fixtures/streams/codex-app-server-0.171.0.jsonl",
+      "agent": "codex",
+      "surface": "codex-app-server",
+      "producer_version": "0.171.0",
+      "provenance": "synthetic",
+      "verification": "local-generated-schema-contract",
+      "version_basis": "pinned-upstream",
+      "version_evidence": "rust-v0.171.0@ccf9be8cc458bd6b8336fe84d68d8893f2691a5e",
+      "capabilities": ["notifications", "multimodal-input", "dynamic-tool-result", "unknown-event"]
+    },
+    {
+      "path": "tests/fixtures/streams/claude-stream-2.1.332.jsonl",
+      "agent": "claude-code",
+      "surface": "claude-stream",
+      "producer_version": "2.1.332",
+      "provenance": "synthetic",
+      "verification": "documented-sdk-contract",
+      "version_basis": "stream-init",
+      "capabilities": ["commands-changed", "local-command-output", "task-lifecycle", "compact-boundary", "conversation-reset", "unknown-event"]
+    },
     {
       "path": "tests/fixtures/claude_code/current-2.1.293.jsonl",
       "agent": "claude-code",

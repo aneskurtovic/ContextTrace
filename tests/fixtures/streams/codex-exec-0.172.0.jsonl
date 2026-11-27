@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"exec-fixture"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"mcp","type":"mcp_tool_call","server":"fixtures","tool":"lookup","result":{"content":[{"type":"text","text":"Example"}]},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"web","type":"web_search","query":"fixture documentation"}}
+{"type":"item.completed","item":{"id":"files","type":"file_change","changes":[],"status":"completed"}}
+{"type":"item.completed","item":{"id":"collab","type":"collab_tool_call","tool":"wait","status":"completed","sender_thread_id":"exec-fixture","receiver_thread_ids":[],"agents_states":{}}}
+{"type":"turn.completed","usage":{"input_tokens":50,"cached_input_tokens":10,"cache_write_input_tokens":20,"output_tokens":5,"reasoning_output_tokens":0}}

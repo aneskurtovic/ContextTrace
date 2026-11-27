@@ -167,14 +167,24 @@ pub fn read_header(path: &Path) -> PortResult<Header> {
 /// Matched at the start of the trimmed text only. These markers are opening
 /// tags of blocks the harness emits, so a prompt that merely *mentions* one --
 /// as any conversation about this code eventually does -- keeps its title.
-const HARNESS_PROMPT_MARKERS: [&str; 6] = [
+const COMMAND_MARKERS: [&str; 5] = [
     "<local-command-caveat>",
     "<local-command-stdout>",
+    "<local-command-stderr>",
     "<command-name>",
     "<command-message>",
-    "<system-reminder>",
-    "<user-prompt-submit-hook>",
 ];
+
+fn is_command_text(text: &str) -> bool {
+    COMMAND_MARKERS
+        .iter()
+        .any(|marker| text.trim_start().starts_with(marker))
+}
+
+fn is_command_block(blocks: &[Value]) -> bool {
+    matches!(blocks, [block] if block_type(block) == Some("text")
+        && block.get("text").and_then(Value::as_str).is_some_and(is_command_text))
+}
 
 /// The text of a `user` line, when it reads as something a person wrote.
 ///
@@ -201,9 +211,9 @@ fn authored_prompt(value: &Value) -> Option<String> {
         _ => return None,
     };
     let trimmed = text.trim();
-    if HARNESS_PROMPT_MARKERS
-        .iter()
-        .any(|marker| trimmed.starts_with(marker))
+    if is_command_text(trimmed)
+        || trimmed.starts_with("<system-reminder>")
+        || trimmed.starts_with("<user-prompt-submit-hook>")
     {
         return None;
     }
@@ -334,7 +344,15 @@ fn translate(
                 | "atis-latch"
                 | "cost-state"
                 | "artifact-autoreact-ledger"
-                | "artifact-comment-monitor" => EventKind::SessionEvent {
+                | "artifact-comment-monitor"
+                | "session-owner"
+                | "tools-used"
+                // The API request journal stores wire evidence separately from
+                // the transcript DAG. Replaying it here would duplicate input.
+                | "api-request"
+                | "api-request-blob"
+                | "api-request-shape"
+                | "api-request-resumed" => EventKind::SessionEvent {
                     subtype: raw_type.clone(),
                 },
                 _ => EventKind::Unrecognised,
@@ -404,6 +422,12 @@ fn content_measurement(value: &Value, kind: &EventKind) -> Option<ct_domain::Con
             .filter(|content| value_has_content(content))
             .map(fingerprint::value),
         EventKind::ContextInjection { .. } => {
+            if let Some(text) = value.get("content").and_then(Value::as_str) {
+                return (!text.is_empty()).then(|| fingerprint::text(text));
+            }
+            if let Some(content) = value.pointer("/message/content") {
+                return value_has_content(content).then(|| fingerprint::value(content));
+            }
             let attachment = value.get("attachment")?;
             let mut content = serde_json::Map::new();
             for key in [
@@ -539,8 +563,10 @@ fn user_kind(v: &Value) -> EventKind {
     let message = v.get("message").unwrap_or(&Value::Null);
     let content = message.get("content");
 
-    // A plain string is always a human prompt.
     if let Some(Value::String(s)) = content {
+        if is_command_text(s) {
+            return local_command_kind(v, s.chars().count().min(u32::MAX as usize) as u32);
+        }
         return EventKind::Message {
             role: MessageRole::User,
             preview: ct_domain::ports::truncate_chars(s.trim(), 160),
@@ -552,6 +578,9 @@ fn user_kind(v: &Value) -> EventKind {
     let char_len = blocks.map(|b| content_chars(b)).unwrap_or(0);
 
     if let Some(blocks) = blocks {
+        if is_command_block(blocks) {
+            return local_command_kind(v, char_len);
+        }
         if let Some(result) = blocks.iter().find(|b| block_type(b) == Some("tool_result")) {
             return EventKind::ToolResult {
                 tool: None,
@@ -572,6 +601,25 @@ fn user_kind(v: &Value) -> EventKind {
     }
 }
 
+fn local_command_kind(v: &Value, char_len: u32) -> EventKind {
+    if v.get("isDisplayOnly").and_then(Value::as_bool) == Some(true) {
+        return EventKind::SessionEvent {
+            subtype: "local_command".into(),
+        };
+    }
+    let label = v
+        .pointer("/commandRun/command")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("/{}", name.trim_start_matches('/')))
+        .unwrap_or_else(|| "Local command".into());
+    EventKind::ContextInjection {
+        mechanism: "local_command".into(),
+        label,
+        char_len,
+    }
+}
+
 /// Classify an `attachment` line -- the injected-context surface.
 ///
 /// The attachment's own `type` is carried through as the mechanism, which is
@@ -580,6 +628,17 @@ fn user_kind(v: &Value) -> EventKind {
 fn attachment_kind(v: &Value) -> EventKind {
     let attachment = v.get("attachment").unwrap_or(&Value::Null);
     let mechanism = str_field(attachment, "type").unwrap_or_else(|| "attachment".into());
+    if matches!(
+        mechanism.as_str(),
+        "deferred_tools_record"
+            | "tool_offer_record"
+            | "prompt_render_point"
+            | "credential_org"
+            | "thinking_drop"
+            | "tool_results_cut"
+    ) {
+        return EventKind::SessionEvent { subtype: mechanism };
+    }
     let label = attachment_label(attachment, &mechanism);
 
     EventKind::ContextInjection {
@@ -619,19 +678,28 @@ fn attachment_label(attachment: &Value, mechanism: &str) -> String {
 /// Classify a `system` line. Only `compact_boundary` changes replay history.
 fn system_kind(v: &Value) -> EventKind {
     let subtype = str_field(v, "subtype").unwrap_or_else(|| "system".into());
+    if subtype == "local_command" {
+        let chars = v
+            .get("content")
+            .and_then(Value::as_str)
+            .map_or(0, |text| text.chars().count().min(u32::MAX as usize) as u32);
+        return local_command_kind(v, chars);
+    }
     if subtype != "compact_boundary" {
         return if matches!(
             subtype.as_str(),
             "turn_duration"
                 | "stop_hook_summary"
                 | "api_error"
-                | "local_command"
                 | "informational"
                 // User-facing recaps and remote-control notices, not model
                 // messages. Preserve source references and text extraction
                 // without adding context weight or an eviction boundary.
                 | "away_summary"
                 | "bridge_status"
+                | "model_consent_fallback"
+                | "model_fallback"
+                | "model_refusal_fallback"
         ) {
             EventKind::SessionEvent { subtype }
         } else {
@@ -998,6 +1066,9 @@ pub(crate) fn transcript_blocks(line: &str) -> Vec<ct_domain::ports::TranscriptB
     else {
         return Vec::new();
     };
+    if role == MessageRole::User && is_command_block(blocks) {
+        return Vec::new();
+    }
     blocks
         .iter()
         .filter_map(|block| {

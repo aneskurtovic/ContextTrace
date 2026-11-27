@@ -38,7 +38,15 @@ try {
         },
         @{
             Name = 'incorrect stdout producer receipt'
-            Mutate = { param($manifest) ($manifest.fixtures | Where-Object surface -eq 'codex-exec').version_evidence = 'codex-cli 0.0.0' }
+            Mutate = {
+                param($manifest)
+                $fixture = $manifest.fixtures | Where-Object {
+                    $_.surface -eq 'codex-exec' -and
+                        $_.PSObject.Properties['version_basis'] -and
+                        $_.version_basis -eq 'capture-command'
+                } | Select-Object -First 1
+                $fixture.version_evidence = 'codex-cli 0.0.0'
+            }
         }
     )
 

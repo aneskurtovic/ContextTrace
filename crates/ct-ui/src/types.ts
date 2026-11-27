@@ -176,6 +176,7 @@ export type TranscriptKind =
   | 'toolCall'
   | 'toolResult'
   | 'injection'
+  | 'command'
   | 'compaction';
 
 export interface TranscriptEntry {

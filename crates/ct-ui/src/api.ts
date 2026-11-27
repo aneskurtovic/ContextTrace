@@ -212,6 +212,7 @@ const transcriptKinds = new Set([
   'toolCall',
   'toolResult',
   'injection',
+  'command',
   'compaction',
 ]);
 

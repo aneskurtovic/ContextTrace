@@ -62,6 +62,7 @@ pub enum TranscriptKind {
     /// Content the harness put in the prompt: instruction files, hook output,
     /// skill listings. Shown because the model read it.
     Injection,
+    Command,
     /// The point where history was summarised away.
     Compaction,
 }
@@ -198,17 +199,16 @@ pub fn entry(
 
 /// Event indices that belong in a transcript, in log order.
 ///
-/// Everything that occupied the model's context, plus compactions -- which
-/// occupy none but are the reason the text on either side of them does not
-/// join up. Token reports and lifecycle markers are excluded: they were
-/// written to the log and never sent.
+/// Model context, compactions, and local command output shown to the user.
 fn visible_events(session: &AgentSession) -> Vec<usize> {
     session
         .events()
         .iter()
         .enumerate()
         .filter(|(_, event)| {
-            event.occupies_context() || matches!(event.kind, EventKind::Compacted(_))
+            event.occupies_context()
+                || matches!(event.kind, EventKind::Compacted(_))
+                || matches!(&event.kind, EventKind::SessionEvent { subtype } if subtype == "local_command")
         })
         .map(|(index, _)| index)
         .collect()
@@ -342,8 +342,18 @@ fn classify(kind: &EventKind) -> (TranscriptKind, Option<String>, bool) {
             (*image_count > 0).then(|| format!("{image_count} inline image(s)")),
             false,
         ),
-        EventKind::ContextInjection { label, .. } => {
-            (TranscriptKind::Injection, Some(label.clone()), false)
+        EventKind::ContextInjection {
+            mechanism, label, ..
+        } => {
+            let kind = if mechanism == "local_command" {
+                TranscriptKind::Command
+            } else {
+                TranscriptKind::Injection
+            };
+            (kind, Some(label.clone()), false)
+        }
+        EventKind::SessionEvent { subtype } if subtype == "local_command" => {
+            (TranscriptKind::Command, None, false)
         }
         EventKind::Compacted(facts) => (TranscriptKind::Compaction, facts.trigger.clone(), false),
         // `visible_events` admits nothing else; a future kind that slips

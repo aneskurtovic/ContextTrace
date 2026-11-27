@@ -1,0 +1,7 @@
+{"type":"session_meta","payload":{"id":"fixture-172","cli_version":"0.172.0"}}
+{"type":"turn_context","payload":{"model":"synthetic-model"}}
+{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"synthetic-model"}}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Find a tool that reads fixture records."}]}}
+{"type":"response_item","payload":{"type":"tool_search_call","call_id":"search","execution":"client","arguments":{"query":"read fixture records"}}}
+{"type":"response_item","payload":{"type":"tool_search_output","call_id":"search","status":"completed","execution":"client","tools":[{"type":"function","name":"fixture_reader","description":"Read fixture records"}]}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":80,"cache_write_input_tokens":30,"output_tokens":10},"last_usage_includes_reasoning":true,"model_context_window":128000}}}

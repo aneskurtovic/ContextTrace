@@ -2081,6 +2081,7 @@ fn transcript_kind_label(kind: ct_application::TranscriptKind) -> &'static str {
         ct_application::TranscriptKind::ToolCall => "toolCall",
         ct_application::TranscriptKind::ToolResult => "toolResult",
         ct_application::TranscriptKind::Injection => "injection",
+        ct_application::TranscriptKind::Command => "command",
         ct_application::TranscriptKind::Compaction => "compaction",
     }
 }
