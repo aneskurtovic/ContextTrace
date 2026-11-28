@@ -1156,9 +1156,9 @@ const demoTranscriptEntries: TranscriptEntry[] = [
     kind: "toolCall",
     turn: 1,
     label: "Read · src/planner/schema.json",
-    text: '{"file_path":"C:\\work\\ContextTrace\\src\\planner\\schema.json"}',
+    text: JSON.stringify({ file_path: "C:\\work\\ContextTrace\\src\\planner\\schema.json" }),
     truncated: false,
-    chars: 78,
+    chars: 65,
     sidechain: false,
     error: false,
     line: 9,
@@ -1236,9 +1236,13 @@ export function demoTranscript(offset: number, limit: number): TranscriptPage {
 export function demoTranscriptEntry(index: number): TranscriptEntry {
   const entry = demoTranscriptEntries[index] ?? demoTranscriptEntries[0];
   if (!entry.truncated) return entry;
+  const properties = Object.fromEntries(Array.from({ length: 240 }, (_, field) => [
+    `field${field + 1}`,
+    { type: "string", description: `Planner field ${field + 1}` },
+  ]));
   return {
     ...entry,
-    text: `${entry.text}${'"type":"string"},'.repeat(240)}`,
+    text: `${entry.text}"properties":${JSON.stringify(properties)}}`,
     truncated: false,
   };
 }

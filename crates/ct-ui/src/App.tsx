@@ -10,6 +10,7 @@ import {
 } from "react";
 import * as api from "./api";
 import ProjectPicker from './ProjectPicker';
+import TranscriptContent from "./TranscriptContent";
 import {
   errorMessage,
   formatActivity,
@@ -3061,14 +3062,6 @@ const TRANSCRIPT_KIND_LABELS: Record<TranscriptKind, string> = {
 };
 
 /**
- * One entry of the conversation.
- *
- * Collapsed entries state their size instead of their content, which is the
- * reading that makes an oversized tool result obvious: a row saying
- * `152,480 chars` next to five rows saying `130 chars` is the finding. Expanding
- * one asks the backend for the rest rather than having shipped it in the page.
- */
-/**
  * The nearest ancestor that actually scrolls.
  *
  * `scrollIntoView` is specified to scroll every scrollable ancestor until the
@@ -3091,6 +3084,7 @@ function scrollingParent(node: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/** A collapsed record can open without loading its full text in the page response. */
 function TranscriptRow({
   entry,
   session,
@@ -3114,6 +3108,7 @@ function TranscriptRow({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const shown = full ?? entry;
+  const role = TRANSCRIPT_KIND_LABELS[entry.kind];
   const needsFetch = expanded && entry.truncated && !full && !loading && !loadError;
 
   useEffect(() => {
@@ -3156,13 +3151,28 @@ function TranscriptRow({
   return (
     <li
       ref={row}
-      className={`transcript-entry ${entry.kind}${entry.error ? " failed" : ""}${highlighted ? " highlighted" : ""}`}
+      className={`transcript-entry ${entry.kind}${entry.error ? " failed" : ""}${highlighted ? " highlighted" : ""}${expanded ? "" : " is-collapsed"}`}
+      onClick={expanded ? undefined : (event) => {
+        if ((event.target as Element).closest("button")) return;
+        const selection = window.getSelection();
+        if (selection?.isCollapsed === false && event.currentTarget.contains(selection.anchorNode)) return;
+        setExpanded(true);
+      }}
     >
       <div className="transcript-head">
-        <span className="transcript-role">{TRANSCRIPT_KIND_LABELS[entry.kind]}</span>
-        {entry.label && <span className="transcript-label" title={entry.label}>{entry.label}</span>}
-        {entry.sidechain && <span className="transcript-flag">subagent</span>}
-        {entry.error && <span className="transcript-flag error">error</span>}
+        <button
+          type="button"
+          className="transcript-toggle"
+          aria-label={`${expanded ? "Collapse" : "Expand"} ${role}${entry.label ? ` · ${entry.label}` : ""} · line ${entry.line}`}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          <span className="transcript-chevron" aria-hidden="true" />
+          <span className="transcript-role">{role}</span>
+          {entry.label && <span className="transcript-label" title={entry.label}>{entry.label}</span>}
+          {entry.sidechain && <span className="transcript-flag">subagent</span>}
+          {entry.error && <span className="transcript-flag error">error</span>}
+        </button>
         <span className="transcript-meta">
           {entry.chars != null && `${entry.chars.toLocaleString()} chars`}
           {entry.turn != null && (
@@ -3176,18 +3186,10 @@ function TranscriptRow({
           {" · "}line {entry.line}
           {partIndex != null && (entry.parts?.length ?? 0) > 1 && ` · block ${partIndex + 1}/${entry.parts!.length}`}
         </span>
-        <button
-          type="button"
-          className="transcript-toggle"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((open) => !open)}
-        >
-          {expanded ? "Collapse" : "Expand"}
-        </button>
       </div>
       {expanded ? (
         <>
-          <pre className="transcript-text">{shown.text}</pre>
+          <TranscriptContent text={shown.text} incomplete={shown.truncated || Boolean(shown.unavailable)} />
           {shown.unavailable && <p className="transcript-load-error" role="status">The original text is unavailable; only a saved preview can be shown. Reload the conversation to recheck the source.</p>}
           {loading && <Spinner label="Reading the rest of this entry…" />}
           {shown.truncated && !loading && (

@@ -1159,7 +1159,7 @@ describe("conversation", () => {
     expect(rows[3].className).toContain('failed');
     expect(screen.queryByText('WHOLE RECORD SHOULD NOT RENDER')).toBeNull();
     expect(mockedApi.getTranscriptEntry).not.toHaveBeenCalled();
-    fireEvent.click(within(rows[3] as HTMLElement).getByRole('button', { name: 'Expand' }));
+    fireEvent.click(within(rows[3] as HTMLElement).getByText('Failed preview…'));
     expect(await screen.findByText('The full failed result')).toBeTruthy();
     expect(screen.queryByText('WHOLE EXPANSION SHOULD NOT RENDER')).toBeNull();
     expect(screen.getAllByText('Actual user request')).toHaveLength(1);
@@ -1205,14 +1205,17 @@ describe("conversation", () => {
     )!;
     expect(mockedApi.getTranscriptEntry).not.toHaveBeenCalled();
 
-    fireEvent.click(result.querySelector<HTMLButtonElement>(".transcript-toggle")!);
+    fireEvent.click(result);
 
     await waitFor(() =>
       expect(mockedApi.getTranscriptEntry).toHaveBeenCalledWith("codex", demoSessions[0].id, 4),
     );
-    await waitFor(() =>
-      expect(result.querySelector(".transcript-text")!.textContent!.length).toBeGreaterThan(2_000),
-    );
+    const properties = await within(result).findByRole("button", { name: /"properties"/ });
+    expect(properties.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(properties);
+    expect(await within(result).findByRole("button", { name: /"field1":/ })).toBeTruthy();
+    expect(within(result).getByRole("button", { name: /^Collapse Tool result/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(mockedApi.getTranscriptEntry).toHaveBeenCalledTimes(1);
   });
 
   it("moves from a message to the measurements of the turn it belongs to", async () => {
@@ -1245,7 +1248,7 @@ describe("conversation", () => {
 
     fireEvent.click(within(result).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(mockedApi.getTranscriptEntry).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(result.querySelector(".transcript-text")!.textContent!.length).toBeGreaterThan(2_000));
+    expect(await within(result).findByRole("list", { name: "JSON" })).toBeTruthy();
   });
 
   it("ignores stale analysis results after switching sessions and clears loading", async () => {
@@ -1346,7 +1349,7 @@ describe('notifications', () => {
       await waitFor(() => {
         const row = screen.getByText('linked notification record').closest<HTMLElement>('.transcript-entry')!;
         expect(row?.classList.contains('highlighted')).toBe(true);
-        expect(within(row).getByRole('button', { name: 'Collapse' })).toBeTruthy();
+        expect(within(row).getByRole('button', { name: /^Collapse Tool result/ })).toBeTruthy();
       });
     },
   );
@@ -1560,10 +1563,10 @@ describe('notifications', () => {
       full.resolve({ ...entry, text: 'complete linked record', truncated: false });
       await screen.findByText('complete linked record');
       await waitFor(() => expect(scrollBy).toHaveBeenCalledWith({ top: 588, behavior: 'instant' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Collapse' }));
+      fireEvent.click(screen.getByRole('button', { name: /^Collapse Tool result/ }));
       scrollBy.mockClear();
       await follow();
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Collapse' })).toBeTruthy());
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Collapse Tool result/ })).toBeTruthy());
       await waitFor(() => expect(scrollBy).toHaveBeenCalledWith({ top: 588, behavior: 'instant' }));
     } finally {
       geometry.mockRestore();

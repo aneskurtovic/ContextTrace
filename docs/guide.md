@@ -30,13 +30,20 @@ reasoning, tool calls and results, including each tool result's error flag.
 Blocks from the same record share its log line and turn link; page counts refer
 to records, so one loaded record can produce several displayed blocks.
 
+Click a collapsed message or its preview to open it. Click the message header
+to collapse it again. With the header focused, use Enter or Space to toggle it.
+Truncated messages load the rest of their text when opened.
+
+The desktop displays recognized JSON, JSON Lines and XML as nested lists.
+Open a branch to inspect its children and reveal more entries in large lists.
+**Show raw text** displays the original message, including any surrounding text.
+Ordinary messages preserve their line breaks and Markdown syntax.
+
 Readable reasoning summaries and base instructions are shown when recorded.
-Images, encrypted content and unfamiliar blocks have explicit placeholders;
-they are not decoded into text. Messages preserve literal text and line breaks,
-including Markdown syntax. Search checks loaded previews and tool names, not
-the full text beyond a truncated preview. Use Reload conversation to read
-changes to a session that is already open. Source read failures are shown as
-unavailable previews rather than complete messages.
+Images, encrypted content and unfamiliar blocks have explicit placeholders.
+Search checks loaded previews and tool names. Use **Reload conversation** to
+read changes to a session that is already open. If the source cannot be read,
+Conversation shows the saved preview and marks the original text unavailable.
 
 ## Getting the numbers out
 

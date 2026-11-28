@@ -2931,21 +2931,47 @@ kbd { padding: 1px 4px; border: 1px solid var(--line); border-radius: 3px; backg
    deliberately carry no offsets and no matched value, so the record is the
    smallest unit the UI is allowed to point at. */
 .transcript-entry.highlighted { border-left-color: var(--warn); outline: 2px solid var(--warn); outline-offset: 1px; }
+.transcript-entry.is-collapsed { cursor: pointer; }
+.transcript-entry.is-collapsed:hover { background: var(--surface-2); }
 .transcript-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.transcript-role { color: var(--text); font-size: 10.5px; font-weight: 600; }
+.transcript-role { color: var(--text); font-size: 10.5px; font-weight: 600; white-space: nowrap; }
 .transcript-label { overflow: hidden; max-width: 46ch; color: var(--text-2); font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
 .transcript-flag { padding: 1px 5px; border: 1px solid var(--line); border-radius: 8px; color: var(--text-3); font-size: 8px; letter-spacing: .04em; text-transform: uppercase; }
 .transcript-flag.error { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); color: var(--bad); }
 .transcript-meta { margin-left: auto; color: var(--text-3); font-size: 9px; }
 .transcript-meta button { border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
 .transcript-meta button:hover { text-decoration: underline; }
-.transcript-toggle { height: 22px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); color: var(--text-2); font-size: 9px; cursor: pointer; }
-.transcript-toggle:hover { border-color: var(--accent); color: var(--text); }
+.transcript-toggle { display: flex; min-width: 0; flex: 1; align-items: center; gap: 8px; padding: 0 3px; border: 0; border-radius: 4px; background: transparent; text-align: left; cursor: pointer; }
+.transcript-toggle:hover .transcript-chevron,
+.transcript-entry.is-collapsed:hover .transcript-chevron { color: var(--accent); }
+.transcript-chevron { width: 6px; height: 6px; flex: none; margin-right: 3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; color: var(--text-2); transform: rotate(-45deg); }
+button[aria-expanded="true"] > .transcript-chevron { transform: rotate(45deg); }
 .transcript-text { margin: 8px 0 0; color: var(--text-2); font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font-size: 10.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
 .transcript-collapsed { margin: 6px 0 0; overflow: hidden; color: var(--text-3); font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .transcript-truncation { margin-top: 6px; color: var(--text-3); font-size: 9px; }
 .transcript-load-error { margin-top: 7px; color: var(--bad); font-size: 10.5px; line-height: 1.45; }
 .transcript-load-error button { margin-left: 4px; padding: 3px 7px; font-size: 10px; }
+
+.transcript-structured { min-width: 0; margin-top: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--raise); }
+.transcript-structured-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 9px 3px 11px; border-bottom: 1px solid var(--line); color: var(--text-2); font-size: 11px; font-weight: 600; }
+.transcript-raw-toggle,
+.transcript-tree-more { min-height: 26px; padding: 0 6px; border: 0; border-radius: 3px; background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; }
+.transcript-raw-toggle:hover,
+.transcript-tree-more:hover { background: var(--surface-2); }
+.transcript-structured .transcript-text { margin: 0; padding: 8px 11px; }
+.transcript-structured .transcript-raw { font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font-size: 11.5px; }
+.transcript-tree { margin: 0 0 0 11px; padding: 0 0 0 8px; border-left: 1px solid var(--line); list-style: none; }
+.transcript-tree-root { margin: 0; padding: 5px 7px; border: 0; color: var(--text-2); font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font-size: 11.5px; line-height: 1.55; }
+.transcript-tree-toggle,
+.transcript-tree-leaf { display: flex; min-height: 25px; align-items: baseline; gap: 5px; padding: 3px 5px; border: 0; border-radius: 3px; background: transparent; font: inherit; text-align: left; overflow-wrap: anywhere; white-space: pre-wrap; }
+.transcript-tree-toggle { width: 100%; cursor: pointer; }
+.transcript-tree-toggle:hover { background: var(--surface-2); }
+.transcript-tree-toggle .transcript-chevron { align-self: flex-start; margin-top: 6px; }
+.transcript-tree-leaf { display: block; padding-left: 19px; }
+.transcript-tree-key { color: var(--text); }
+.transcript-tree-string { color: var(--ok); }
+.transcript-tree-literal { color: var(--warn); }
+.transcript-tree-count { margin-left: 8px; color: var(--text-3); font-size: 10px; }
 
 .session-title .title-source { margin-left: 5px; color: var(--text-3); font-size: 9px; font-style: normal; vertical-align: baseline; }
 .session-branch { color: var(--text-2); }
@@ -3332,7 +3358,6 @@ kbd { padding: 1px 4px; border: 1px solid var(--line); border-radius: 3px; backg
 .transcript-role { font-size: 11.5px; }
 .transcript-label,
 .transcript-meta { font-size: 10.5px; }
-.transcript-toggle { font-size: 10px; }
 .transcript-text { font-size: 11px; }
 .transcript-collapsed,
 .transcript-truncation { font-size: 10.5px; }
@@ -3480,7 +3505,7 @@ kbd { padding: 1px 4px; border: 1px solid var(--line); border-radius: 3px; backg
 .transcript-role { font-size: 12px; }
 .transcript-label { font-size: 11px; }
 .transcript-meta { font-size: 10.5px; }
-.transcript-toggle { min-height: 27px; height: auto; font-size: 10.5px; }
+.transcript-toggle { min-height: 27px; }
 .transcript-text { color: var(--text-2); font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 13px; line-height: 1.6; }
 .transcript-entry.toolCall .transcript-text,
 .transcript-entry.toolResult .transcript-text,
