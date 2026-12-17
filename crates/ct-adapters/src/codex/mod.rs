@@ -19,6 +19,7 @@
 //!   is stronger than the original brief assumed was possible.
 
 mod compaction;
+pub mod config;
 mod exact;
 mod parse;
 mod reconstruct;

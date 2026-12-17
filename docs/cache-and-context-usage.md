@@ -13,11 +13,12 @@ only for turns with complete input splits; coverage is shown alongside it.
 These are token shares, not cache lookup hit/miss counts. Fresh input can be
 new or uncacheable content, and a write does not identify a cache lookup miss.
 
-Codex reports cached input as a subset of total input. The adapter subtracts
-cached input before storing fresh input so context totals stay unchanged and
-cached tokens receive the catalog's cache-read rate. Persisted Codex logs do
-not supply a separate cache-write bucket in the supported contract. Absent or
-inconsistent cache splits remain unknown and are excluded from spend.
+Codex reports total input. ContextTrace subtracts recorded
+`cached_input_tokens` and `cache_write_input_tokens` to derive fresh input
+while preserving the total. A missing write count stays unreported in the
+cache display. For spend and read share, absent Codex writes contribute zero
+under the legacy contract. Absent reads or inconsistent splits leave the turn
+unpriced and outside the read-share calculation.
 
 Claude reports fresh input, cache reads and cache creation separately. For
 multi-iteration messages, reconstruction retains the largest request's input
@@ -25,15 +26,43 @@ to describe its context. Those samples are labelled and excluded from spend:
 they cannot establish billable input across every call. All-zero placeholders
 do not establish measured context or a cache-read share.
 
-Prices remain standard text-token API list-price estimates, with per-category
-cache rates from the recorded LiteLLM revision. They are not subscription bills
-and do not establish nondefault cache durations, tool/media charges or negotiated
-rates. Forecasts require complete supported usage and pricing.
+## Automatic pricing and forecasts
 
-Spend requires recorded input and output plus all applicable cache buckets,
-including when a count is zero. An absent count stays unknown. Incomplete
-turns are unpriced and disable forecasts; scenario caps do not fill missing
-counts. Absent Codex cache writes remain inapplicable in the supported contract.
+ContextTrace matches recorded model IDs to LiteLLM's public price catalog.
+Timed requests use the catalog revision recorded at or before the request.
+Untimed requests use current rates with a warning. Forecasts price average
+recorded usage at current rates for the requested number of additional turns.
+Results retain the pricing source and revision. Revision timestamps describe
+catalog history and can differ from vendor effective dates.
 
-Provider references: [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
-and [Claude prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+Catalog snapshots are cached in `pricing/` under the archive root. Cached
+revisions work offline. Missing history, prices or required usage leave
+turns unpriced and disable the forecast. Input and output scenario caps do
+not fill missing usage. Price lookups fetch public catalog data without
+uploading session content or model names. Estimates cover standard text-token
+API list prices. Subscription charges, negotiated rates, tool and media fees,
+and nondefault cache durations are outside their scope.
+
+## Local contract rates
+
+Run `ct cost <session-id> --pricing pricing.json --forecast-turns 20` to price
+matching model prefixes from a local contract. Unmatched models still use
+automatic pricing. Rates are integer microdollars per million tokens.
+
+```json
+{
+  "version": "example-contract",
+  "source": "local provider agreement",
+  "rates": [
+    {
+      "model_prefix": "claude-sonnet-4",
+      "rate": {
+        "input_per_million": 3000000,
+        "cache_read_per_million": 300000,
+        "cache_write_per_million": 3750000,
+        "output_per_million": 15000000
+      }
+    }
+  ]
+}
+```

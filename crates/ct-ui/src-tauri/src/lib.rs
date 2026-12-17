@@ -99,10 +99,12 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::notifications::activation::ActivationState::default())
         .manage(commands::AppState::new())
+        .manage(commands::config::ConfigState::new())
         .manage(commands::notifications::NotificationState::new())
         .setup(|app| {
             // Startup arguments are queued until the webview has subscribed.
@@ -146,7 +148,23 @@ pub fn run() {
             commands::notifications::list_notifications,
             commands::notifications::mark_notifications_read,
             commands::notifications::dismiss_notification,
-            commands::notifications::clear_notification_history
+            commands::notifications::clear_notification_history,
+            commands::config::config_inventory,
+            commands::config::config_resolve,
+            commands::config::config_read,
+            commands::config::config_check,
+            commands::config::config_save,
+            commands::config::config_history,
+            commands::config::config_snapshot,
+            commands::config::config_restore,
+            commands::config::config_purge,
+            commands::config::config_templates,
+            commands::config::config_new,
+            commands::config::config_reveal,
+            commands::config::config_evidence,
+            commands::config::config_probe,
+            commands::config::config_cli_versions,
+            commands::config::config_pick_folder
         ])
         .build(tauri::generate_context!())
         .expect("failed to build ContextTrace desktop")

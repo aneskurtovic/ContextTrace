@@ -113,6 +113,9 @@ fn tool_definitions() -> Vec<Value> {
         json!({"name":"secrets","description":"Find credential-shaped values without returning their values.","inputSchema":object(json!({"id":{"type":"string"}}), &["id"])}),
         json!({"name":"recover_context_item","description":"Recover one context item's raw record. Redacted by default; raw=true is an explicit opt-out and is recorded in the response.","inputSchema":object(json!({"id":{"type":"string"},"turn":{"type":"integer","minimum":1},"item":{"type":"string"},"raw":{"type":"boolean"}}), &["id","item"])}),
         json!({"name":"roots","description":"Show the local roots ContextTrace reads and the archive root it may write.","inputSchema":object(json!({}), &[])}),
+        json!({"name":"config_inventory","description":"List Claude Code and Codex configuration files (user-level, or a project's). Paths, kinds, scopes and sizes only; file contents are not returned.","inputSchema":object(json!({"project":{"type":"string"}}), &[])}),
+        json!({"name":"config_resolve","description":"Show, in order, which instruction files, rules and skills an agent loads when started in a folder, with budgets and findings. Setting values and file contents are not returned.","inputSchema":object(json!({"cwd":{"type":"string"},"agent":{"type":"string"}}), &["cwd"])}),
+        json!({"name":"config_lint","description":"Report configuration problems for a folder (invalid files, broken imports, size limits, shadowed files).","inputSchema":object(json!({"cwd":{"type":"string"}}), &["cwd"])}),
     ]
 }
 
@@ -440,8 +443,75 @@ fn call_tool(
             "read": app.roots().into_iter().map(|(agent, paths)| json!({"agent": agent, "paths": paths})).collect::<Vec<_>>(),
             "archive": archive.root()
         })),
+        // Configuration tools are metadata-only and read-only by design: an
+        // agent able to edit its own permissions or hooks through this server
+        // could grant itself the ability to run anything.
+        "config_inventory" => {
+            let project = args
+                .get("project")
+                .and_then(Value::as_str)
+                .map(config_folder)
+                .transpose()?;
+            let inventory = ct_runtime::config_workbench().inventory(project.as_deref());
+            Ok(json!({
+                "project": inventory.project,
+                "repositoryRoot": inventory.repository_root,
+                "artifacts": inventory.artifacts,
+                "rulesBasis": inventory.rules_basis,
+            }))
+        }
+        "config_resolve" => {
+            let folder = config_folder(required_string(&args, "cwd")?)?;
+            let agent = args
+                .get("agent")
+                .and_then(Value::as_str)
+                .map(|agent| {
+                    AgentKind::parse(agent).ok_or_else(|| format!("unknown agent '{agent}'"))
+                })
+                .transpose()?;
+            let resolved: Vec<Value> = ct_runtime::config_workbench()
+                .resolve_all(&folder)
+                .into_iter()
+                .filter(|resolved| agent.is_none_or(|agent| resolved.agent == agent))
+                .map(|resolved| {
+                    json!({
+                        "agent": resolved.agent,
+                        "folder": resolved.folder,
+                        "projectRoot": resolved.project_root,
+                        "stack": resolved.stack,
+                        "budgets": resolved.budgets,
+                        "diagnostics": resolved.diagnostics,
+                        "settingsCounts": {
+                            "values": resolved.settings.values.len(),
+                            "permissionRules": resolved.settings.permissions.len(),
+                            "hooks": resolved.settings.hooks.len(),
+                            "mcpServers": resolved.settings.mcp_servers.len(),
+                        },
+                        "limitations": resolved.limitations,
+                        "rulesBasis": resolved.rules_basis,
+                    })
+                })
+                .collect();
+            Ok(json!(resolved))
+        }
+        "config_lint" => {
+            let folder = config_folder(required_string(&args, "cwd")?)?;
+            Ok(json!(ct_runtime::config_workbench().lint(&folder)))
+        }
         _ => Err(format!("unknown tool '{name}'").into()),
     }
+}
+
+/// A folder argument must already be an ordinary absolute local folder.
+fn config_folder(text: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    if !ct_domain::local_paths::local_absolute(text) {
+        return Err("give an absolute local folder path".into());
+    }
+    let path = std::path::PathBuf::from(text);
+    if !path.is_dir() {
+        return Err(format!("{text} is not a folder").into());
+    }
+    Ok(path)
 }
 
 struct RedactionTransform;

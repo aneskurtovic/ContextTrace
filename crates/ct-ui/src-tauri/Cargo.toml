@@ -39,6 +39,12 @@ tauri-plugin-updater = "2"
 # Pin versions that retain the workspace Rust 1.88 minimum.
 tauri-plugin-opener = "=2.5.3"
 tauri-plugin-deep-link = "=2.4.7"
+# Native folder picker for the Config view. Called from Rust only, so the
+# webview needs no dialog capability.
+tauri-plugin-dialog = "=2.7.3"
+# Not used directly: the dialog plugin depends on it, and its 2.6+ releases
+# require tauri 2.12 and Rust 1.90. Pinned here so resolution cannot drift.
+tauri-plugin-fs = "=2.5.2"
 # Prevent concurrent instances from writing the notification store.
 tauri-plugin-single-instance = "2"
 

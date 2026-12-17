@@ -6,6 +6,7 @@ import * as api from "./api";
 import {
   demoCost,
   demoCompactionDiff,
+  demoConfig,
   demoArchiveHolding,
   demoContext,
   demoCorpus,
@@ -73,6 +74,28 @@ vi.mock("./api", () => ({
   openContextFile: vi.fn(),
   listenForSessionUpdates: vi.fn(),
   searchMemory: vi.fn(),
+  getConfigInventory: vi.fn(),
+  resolveConfig: vi.fn(),
+  readConfig: vi.fn(),
+  checkConfig: vi.fn(),
+  saveConfig: vi.fn(),
+  configHistory: vi.fn(),
+  configSnapshot: vi.fn(),
+  restoreConfig: vi.fn(),
+  purgeConfigHistory: vi.fn(),
+  configTemplates: vi.fn(),
+  newConfigFile: vi.fn(),
+  revealConfig: vi.fn(),
+  configEvidence: vi.fn(),
+  probeConfig: vi.fn(),
+  configCliVersions: vi.fn(),
+  pickConfigFolder: vi.fn(),
+}));
+
+// CodeMirror needs layout jsdom lacks; Config's own tests cover the editor flow.
+vi.mock("./ConfigEditor", () => ({
+  CodeEditor: ({ value, label }: { value: string; label: string }) => <textarea aria-label={label} value={value} readOnly />,
+  DiffView: () => <div data-testid="diff" />,
 }));
 
 const startup: StartupSummary = {
@@ -180,6 +203,19 @@ beforeEach(() => {
   mockedApi.takeNotificationActivations.mockResolvedValue([]);
   mockedApi.openContextFile.mockResolvedValue(undefined);
   mockedApi.listenForSessionUpdates.mockResolvedValue(() => undefined);
+  // Config answers from the in-memory demo store, so the view behaves as it
+  // would against the desktop without these tests reaching a real home folder.
+  demoConfig.reset();
+  mockedApi.getConfigInventory.mockImplementation((folder) => demoConfig.inventory(folder ?? null));
+  mockedApi.resolveConfig.mockImplementation((folder) => demoConfig.resolve(folder));
+  mockedApi.readConfig.mockImplementation((id) => demoConfig.read(id));
+  mockedApi.checkConfig.mockImplementation((id, text, base) => demoConfig.check(id, text, base));
+  mockedApi.saveConfig.mockImplementation((id, text, base) => demoConfig.save(id, text, base));
+  mockedApi.configHistory.mockImplementation((id) => demoConfig.history(id));
+  mockedApi.configTemplates.mockImplementation(() => demoConfig.templates());
+  mockedApi.configEvidence.mockImplementation((folder, ids) => demoConfig.evidence(folder, ids));
+  mockedApi.probeConfig.mockImplementation((ids) => demoConfig.probe(ids));
+  mockedApi.configCliVersions.mockImplementation(() => demoConfig.cliVersions());
 });
 
 afterEach(() => {
@@ -786,6 +822,7 @@ describe("desktop accessibility and state handling", () => {
 
     const rows = await screen.findAllByRole("button", { name: /Codex session:/ });
     expect(rows[0].textContent).toContain("Trace the 38k-token tool result in the planner");
+    expect(within(rows[0]).getByText("3.7 MB")).not.toBeNull();
     expect(rows[1].textContent).toContain("Ship the notification delivery fix");
     expect(rows[1].querySelector(".session-meta")?.getAttribute("title")).toContain("branch fix/toasts");
     // Both name a session; only one is the agent's own summary of it, and the
@@ -1028,6 +1065,7 @@ describe("corpus overview", () => {
       ...demoCorpus,
       sessions: 391,
       cached: true,
+      largestSessions: demoCorpus.largestSessions.map((rank) => ({ ...rank, lastActivity: null })),
     });
     const sweep = deferred<CorpusReport>();
     mockedApi.getCorpus.mockReturnValueOnce(sweep.promise);
@@ -1039,12 +1077,15 @@ describe("corpus overview", () => {
     expect(screen.getByText("391", { selector: "strong" })).not.toBeNull();
     expect(screen.getByText(/from the last sweep/)).not.toBeNull();
     expect(screen.getByText(/re-reading now/)).not.toBeNull();
+    const rankedRow = () => screen.getAllByRole("button", { name: /Open session .*last activity/ })[0];
+    expect(within(rankedRow()).getByText("Last activity unknown")).not.toBeNull();
 
     sweep.resolve({ ...demoCorpus, sessions: 392, cached: false });
 
     // ...and replaced once it lands, with the caveat gone.
     expect(await screen.findByRole("heading", { name: "All sessions" })).not.toBeNull();
     expect(screen.getByText("392", { selector: "strong" })).not.toBeNull();
+    expect(rankedRow().querySelector("time")?.dateTime).toBe(demoCorpus.largestSessions[0].lastActivity);
     await waitFor(() => expect(screen.queryByText(/from the last sweep/)).toBeNull());
   });
   it("summarises every session and states what it could not measure", async () => {
@@ -2247,5 +2288,63 @@ describe("resizing the sessions panel", () => {
     fireEvent.keyDown(separator, { key: 'ArrowRight' });
     expect(shell.style.getPropertyValue('--sidebar-width')).toBe('266px');
     expect(window.localStorage.getItem('ct.sidebarWidth')).toBe('266');
+  });
+});
+
+describe("Config destination", () => {
+  it("is a sidebar destination that replaces the session tabs and keeps its place", async () => {
+    mockedApi.searchSessions.mockResolvedValue(sessionPage([demoSessions[0]]));
+    render(<App />);
+    await openView("Overview");
+    fireEvent.click(screen.getByRole("button", { name: "Config" }));
+    expect(await screen.findByRole("heading", { name: "Config", level: 1 })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Overview" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Config" }).getAttribute("aria-pressed")).toBe("true");
+    expect(await screen.findByRole("button", { name: /Claude Code\s*CLAUDE\.md/ })).toBeTruthy();
+
+    // Returning to the session hides Config without discarding it.
+    fireEvent.click(screen.getByRole("button", { name: /^Return to/ }));
+    expect(await screen.findByRole("tab", { name: "Overview" })).toBeTruthy();
+    expect(document.querySelector(".config-view")?.hasAttribute("hidden")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Config" }));
+    expect(document.querySelector(".config-view")?.hasAttribute("hidden")).toBe(false);
+  });
+
+  it("opens Config for the session's folder from Session details", async () => {
+    mockedApi.searchSessions.mockResolvedValue(sessionPage([demoSessions[0]]));
+    render(<App />);
+    await openView("Overview");
+    fireEvent.click(screen.getByText("Session details"));
+    fireEvent.click(screen.getByRole("button", { name: "Config for this folder" }));
+    await waitFor(() => expect(mockedApi.getConfigInventory).toHaveBeenCalledWith(demoSessions[0].project));
+    expect(await screen.findByRole("region", { name: "Claude Code stack" })).toBeTruthy();
+  });
+
+  it("opens an instruction file from the Context tab in Config", async () => {
+    mockedApi.searchSessions.mockResolvedValue(sessionPage([demoSessions[0]]));
+    const context = demoContext();
+    const base = context.items.find((item) => item.category === "tool-outputs")!;
+    const path = `${demoSessions[0].project}\\CLAUDE.md`;
+    context.items = [
+      { ...base, id: "claude-md", label: "CLAUDE.md", source: `instruction file ${path}`, fileTarget: { path, resolvedPath: path, status: "file", canOpen: true } },
+      { ...base, id: "image", label: "Read image.png", source: "file: image.png", fileTarget: { path: "C:/x/image.png", resolvedPath: "C:/x/image.png", status: "file", canOpen: true } },
+    ];
+    mockedApi.getContext.mockResolvedValue(context);
+    render(<App />);
+    await openView("Context");
+    fireEvent.click(await screen.findByTitle("Show the items behind Tool outputs"));
+    const items = within(document.querySelector(".composition-items")! as HTMLElement);
+    // Only configuration sources offer the action.
+    expect(items.getAllByRole("button", { name: "Open in Config" })).toHaveLength(1);
+    fireEvent.click(items.getByRole("button", { name: "Open in Config" }));
+    await waitFor(() => expect(mockedApi.readConfig).toHaveBeenCalledWith("demo-project-claude"));
+    expect(await screen.findByRole("textbox", { name: "Edit CLAUDE.md" })).toBeTruthy();
+  });
+
+  it("offers Config in the command palette", async () => {
+    render(<App />);
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: /Open Config/ }));
+    expect(await screen.findByRole("heading", { name: "Config", level: 1 })).toBeTruthy();
   });
 });

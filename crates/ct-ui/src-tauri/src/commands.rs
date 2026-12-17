@@ -21,6 +21,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter};
 
+pub mod config;
 pub mod local_files;
 pub mod notifications;
 mod observation;
@@ -3151,18 +3152,24 @@ pub fn get_context(
     state.context(parse_agent(&agent)?, &id, turn)
 }
 
+// Older sweeps can still paint the dashboard while a fresh sweep adds dates.
+const CORPUS_CACHE_VERSION: u32 = 1;
+
 /// The remembered sweep, as it sits on disk.
 ///
 /// Split into a borrowing writer and an owning reader so remembering a sweep
 /// does not have to clone a report describing hundreds of sessions.
 #[derive(Serialize)]
 struct CorpusCacheRef<'a> {
+    version: u32,
     fingerprint: &'a [ct_domain::SessionFingerprint],
     report: &'a ct_application::CorpusReport,
 }
 
 #[derive(Deserialize)]
 struct CorpusCache {
+    #[serde(default)]
+    version: u32,
     fingerprint: Vec<ct_domain::SessionFingerprint>,
     report: ct_application::CorpusReport,
 }
@@ -3196,7 +3203,8 @@ fn read_corpus_cache(
     } else {
         3600
     };
-    (cached.fingerprint == fingerprint && age < ttl).then_some(cached.report)
+    (cached.version == CORPUS_CACHE_VERSION && cached.fingerprint == fingerprint && age < ttl)
+        .then_some(cached.report)
 }
 
 /// Remember this sweep for the next launch. Best effort, by design.
@@ -3214,6 +3222,7 @@ fn write_corpus_cache(
         return;
     }
     let Ok(body) = serde_json::to_vec(&CorpusCacheRef {
+        version: CORPUS_CACHE_VERSION,
         fingerprint,
         report,
     }) else {

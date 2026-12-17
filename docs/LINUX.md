@@ -28,9 +28,8 @@ release-profile Clippy check, frontend tests, and builds the CLI, deb and
 AppImage. It inspects package architecture and desktop entries, then uses WebKitWebDriver under Xvfb and D-Bus to check the rendered app shell
 and a real native startup IPC call in an isolated home. Output is placed
 in a new `target/linux-handoffs/x64.*` directory with SHA-256 hashes and build
-information. Fixture manifest checks require PowerShell and run in the existing
-Windows CI lane; run those separately as described in `CLAUDE.md` when available.
-Development handoffs may come from a dirty checkout and are not release evidence.
+information. Run the [fixture manifest checks](CI.md#local-checks) separately
+with PowerShell. Development handoffs may come from a dirty checkout.
 
 ## Run or install
 
@@ -75,10 +74,8 @@ also depend on the session and desktop environment.
 
 The deb and development AppImage builds have no built-in updater. A future
 opt-in release AppImage is built with the Linux updater feature and signed by
-the Windows Woodpecker release pipeline; updater availability and an actual
-in-app upgrade must be verified on a clean host. Install a newer deb through apt
-rather than relying on the in-app updater. No Linux release is claimed until
-the release and acceptance gates pass.
+the Windows Woodpecker release pipeline. Verify the AppImage updater on a
+clean host. Install a newer deb through apt.
 
 ## Separate acceptance
 

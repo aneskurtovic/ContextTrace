@@ -89,6 +89,7 @@ pub struct SessionRank {
     pub agent: String,
     pub title: Option<String>,
     pub project: Option<String>,
+    pub last_activity: Option<chrono::DateTime<chrono::Utc>>,
     pub turns: usize,
     pub peak_prompt_tokens: Option<u32>,
     pub output_tokens: u64,
@@ -233,6 +234,7 @@ impl Corpus {
             agent: agent.to_string(),
             title: descriptor.title.as_ref().map(|title| title.text.clone()),
             project: descriptor.project.clone(),
+            last_activity: session.metadata().last_activity,
             turns,
             peak_prompt_tokens: session.peak_prompt_tokens(),
             output_tokens: output,
@@ -737,12 +739,25 @@ mod tests {
         // repeat it. That only works while every part of the report can be
         // read back: a field added with `Serialize` alone would compile, ship,
         // and silently turn the cache into a permanent miss.
-        let mut corpus = Corpus::new();
-        corpus.add(
-            &descriptor("a", "p"),
-            &session(None, vec![turn(1, Some(1_000), Some(100))], Vec::new()),
+        let last_activity = "2026-08-18T10:00:00Z".parse().unwrap();
+        let session = AgentSession::new(
+            SessionId::new("a").unwrap(),
+            AgentKind::Codex,
+            SessionMetadata {
+                last_activity: Some(last_activity),
+                ..SessionMetadata::default()
+            },
+            Vec::new(),
+            vec![turn(1, Some(1_000), Some(100))],
+            Vec::new(),
         );
+        let mut corpus = Corpus::new();
+        corpus.add(&descriptor("a", "p"), &session);
         let report = corpus.finish();
+        assert_eq!(
+            report.largest_sessions[0].last_activity,
+            Some(last_activity)
+        );
 
         let json = serde_json::to_string(&report).expect("a report serialises");
         let read: CorpusReport = serde_json::from_str(&json).expect("and reads back");

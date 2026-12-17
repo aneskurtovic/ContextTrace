@@ -139,3 +139,79 @@ pub fn corpus_cache_path() -> PathBuf {
 pub fn export_dir(archive_root: &str) -> PathBuf {
     Path::new(archive_root).join("exports")
 }
+
+/// Where the previous versions of edited configuration files are kept.
+///
+/// Under the archive root for the reason every other ContextTrace-written
+/// file is: `ct roots` discloses one written directory.
+pub fn config_history_root() -> PathBuf {
+    Path::new(&archive_store().root()).join("config-history")
+}
+
+fn codex_estimator() -> Box<dyn TokenEstimator> {
+    match TiktokenEstimator::o200k() {
+        Ok(tokenizer) => Box::new(tokenizer),
+        Err(_) => Box::new(HeuristicEstimator::for_code()),
+    }
+}
+
+/// The configuration inspector and editor, wired to this machine's agent
+/// homes (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), git and the history store.
+pub fn config_workbench() -> ct_application::config::ConfigWorkbench {
+    use ct_adapters::claude_code::config::ClaudeConfigLayout;
+    use ct_adapters::codex::config::CodexConfigLayout;
+    use ct_adapters::config::{AtomicConfigWriter, FileConfigHistory, GitProbe, LocalConfigFs};
+    use ct_application::config::{ConfigWorkbench, LayoutBinding};
+    ConfigWorkbench::new(
+        vec![
+            LayoutBinding {
+                layout: Box::new(ClaudeConfigLayout::detect()),
+                estimator: Box::new(HeuristicEstimator::for_code()),
+            },
+            LayoutBinding {
+                layout: Box::new(CodexConfigLayout::detect()),
+                estimator: codex_estimator(),
+            },
+        ],
+        Box::new(LocalConfigFs),
+        Box::new(AtomicConfigWriter),
+        Box::new(FileConfigHistory::at(config_history_root())),
+        Box::new(GitProbe),
+    )
+}
+
+/// A workbench over explicit homes and history folder, for tests and fixtures.
+pub fn config_workbench_at(
+    claude_home: PathBuf,
+    codex_home: PathBuf,
+    user_home: PathBuf,
+    history: PathBuf,
+    floor: PathBuf,
+) -> ct_application::config::ConfigWorkbench {
+    use ct_adapters::claude_code::config::ClaudeConfigLayout;
+    use ct_adapters::codex::config::CodexConfigLayout;
+    use ct_adapters::config::{AtomicConfigWriter, FileConfigHistory, GitProbe, LocalConfigFs};
+    use ct_application::config::{ConfigWorkbench, LayoutBinding};
+    ConfigWorkbench::new(
+        vec![
+            LayoutBinding {
+                layout: Box::new(
+                    ClaudeConfigLayout::with_paths(claude_home, user_home.clone(), None)
+                        .with_floor(floor.clone()),
+                ),
+                estimator: Box::new(HeuristicEstimator::for_code()),
+            },
+            LayoutBinding {
+                layout: Box::new(
+                    CodexConfigLayout::with_paths(codex_home, user_home.join(".agents"))
+                        .with_floor(floor),
+                ),
+                estimator: Box::new(HeuristicEstimator::for_code()),
+            },
+        ],
+        Box::new(LocalConfigFs),
+        Box::new(AtomicConfigWriter),
+        Box::new(FileConfigHistory::at(history)),
+        Box::new(GitProbe),
+    )
+}

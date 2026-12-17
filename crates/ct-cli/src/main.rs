@@ -402,6 +402,72 @@ enum Command {
 
     /// Show which local directories ContextTrace reads, and the one it writes
     Roots,
+
+    /// Inspect Claude Code and Codex configuration files. Read-only: edit
+    /// them in the desktop app, which keeps a snapshot of every change.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// List configuration files: user-level ones, or a project's with --project
+    Ls {
+        /// Project folder; omit for files in your home configuration
+        #[arg(long)]
+        project: Option<std::path::PathBuf>,
+        /// Only this agent: claude-code or codex
+        #[arg(long)]
+        agent: Option<String>,
+        /// Include locations where a file could be created
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what an agent loads when started in a folder, in order
+    Resolve {
+        /// Working folder (default: the current folder)
+        #[arg(long, default_value = ".")]
+        cwd: std::path::PathBuf,
+        /// Only this agent: claude-code or codex
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report configuration problems. Exits 1 on errors, or on warnings with --strict
+    Lint {
+        /// Working folder (default: the current folder)
+        #[arg(long, default_value = ".")]
+        cwd: std::path::PathBuf,
+        #[arg(long)]
+        strict: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// An absolute, ordinary spelling of a folder the user named.
+fn absolute_folder(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let canonical =
+        std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let canonical = ct_domain::local_paths::canonical_local_path(&canonical);
+    if !canonical.is_dir() {
+        return Err(format!("{} is not a folder", path.display()));
+    }
+    Ok(canonical)
+}
+
+fn parse_agent_filter(agent: Option<&str>) -> Result<Option<AgentKind>, String> {
+    agent
+        .map(|value| {
+            AgentKind::parse(value)
+                .ok_or_else(|| format!("unknown agent '{value}'; use claude-code or codex"))
+        })
+        .transpose()
 }
 
 /// One side of a diff: which session, and which turn of it.
@@ -668,6 +734,45 @@ fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
         }
 
         Command::Roots => render::roots(&app, &archive_store.root()),
+
+        Command::Config { action } => {
+            let bench = ct_runtime::config_workbench();
+            match action {
+                ConfigAction::Ls {
+                    project,
+                    agent,
+                    all,
+                    json,
+                } => {
+                    let agent = parse_agent_filter(agent.as_deref())?;
+                    let project = project.as_deref().map(absolute_folder).transpose()?;
+                    let mut inventory = bench.inventory(project.as_deref());
+                    inventory.artifacts.retain(|artifact| {
+                        agent.is_none_or(|agent| artifact.agent == agent)
+                            && (all || !artifact.placeholder)
+                    });
+                    render::config_inventory(&inventory, json);
+                }
+                ConfigAction::Resolve { cwd, agent, json } => {
+                    let agent = parse_agent_filter(agent.as_deref())?;
+                    let folder = absolute_folder(&cwd)?;
+                    let resolved: Vec<_> = bench
+                        .resolve_all(&folder)
+                        .into_iter()
+                        .filter(|resolved| agent.is_none_or(|agent| resolved.agent == agent))
+                        .collect();
+                    render::config_resolved(&resolved, json);
+                }
+                ConfigAction::Lint { cwd, strict, json } => {
+                    let folder = absolute_folder(&cwd)?;
+                    let diagnostics = bench.lint(&folder);
+                    render::config_lint(&diagnostics, json);
+                    let (errors, warnings, _) =
+                        ct_application::config::severity_counts(&diagnostics);
+                    return Ok(i32::from(errors > 0 || (strict && warnings > 0)));
+                }
+            }
+        }
 
         Command::Archive {
             id,

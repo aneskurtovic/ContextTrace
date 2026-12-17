@@ -7,6 +7,19 @@ import type {
   ArchiveIntegritySummary,
   ArchiveVerification,
   CategoryDelta,
+  CliVersion,
+  ConfigDocument,
+  ConfigEvidence,
+  ConfigFailure,
+  ConfigInventory,
+  ConfigProbe,
+  ConfigSaveCheck,
+  ConfigSaveOutcome,
+  ConfigSnapshot,
+  ConfigSnapshotText,
+  ConfigTemplate,
+  NewConfigTarget,
+  ResolvedConfig,
   Comparability,
   CompactionDiff,
   CompactionDiffUnavailableReason,
@@ -58,6 +71,7 @@ import {
   demoArchiveHolding,
   demoArchiveVerification,
   demoCompactionDiff,
+  demoConfig,
   demoContext,
   demoCorpus,
   demoDetail,
@@ -1627,4 +1641,202 @@ export function takeNotificationActivations(): Promise<NotificationActivation[]>
 export function listenForNotificationActivations(callback: () => void): Promise<UnlistenFn> {
   if (!inTauri()) return Promise.resolve(() => undefined);
   return listen("contexttrace://notification-activation", callback);
+}
+
+/* ---------------------------------------------------------------------------
+ * Config
+ *
+ * The backend registers every file it reports under an opaque target id, and
+ * every read, check and write names that id. Folder paths are sent only to
+ * discover files. A rejected command arrives as a `ConfigFailure` object and
+ * is rethrown as a `ConfigCommandError` so callers can tell a conflict from
+ * any other failure.
+ * ------------------------------------------------------------------------- */
+
+export class ConfigCommandError extends Error {
+  readonly kind: ConfigFailure["kind"];
+  readonly currentDigest: string | null;
+  constructor(failure: ConfigFailure) {
+    super(failure.message);
+    this.name = "ConfigCommandError";
+    this.kind = failure.kind;
+    this.currentDigest = failure.currentDigest;
+  }
+}
+
+const configFailureKinds = new Set(["conflict", "blocked", "refused", "notFound", "io"]);
+
+function asConfigError(failure: unknown): Error {
+  if (failure instanceof Error) return failure;
+  if (isRecord(failure) && configFailureKinds.has(String(failure.kind)) && typeof failure.message === "string") {
+    return new ConfigCommandError({
+      kind: failure.kind as ConfigFailure["kind"],
+      message: failure.message,
+      currentDigest: typeof failure.currentDigest === "string" ? failure.currentDigest : null,
+    });
+  }
+  return new Error(String(failure));
+}
+
+function configCall<T>(command: string, args: Record<string, unknown>, check: (value: unknown) => boolean, what: string): Promise<T> {
+  return invoke<unknown>(command, args).then(
+    (value) => {
+      if (!check(value)) throw malformed(what);
+      return value as T;
+    },
+    (failure) => { throw asConfigError(failure); },
+  );
+}
+
+const isArrayOf = (check: (value: unknown) => boolean) => (value: unknown) => Array.isArray(value) && value.every(check);
+
+function isConfigArtifact(value: unknown): boolean {
+  return isRecord(value) && typeof value.targetId === "string" && agents.has(String(value.agent)) &&
+    typeof value.kind === "string" && typeof value.scope === "string" && typeof value.path === "string" &&
+    typeof value.label === "string" && isRecord(value.presence) && isRecord(value.editability) &&
+    typeof value.timing === "string" && typeof value.placeholder === "boolean";
+}
+
+function isConfigInventory(value: unknown): boolean {
+  return isRecord(value) && isStringOrNull(value.project) && Array.isArray(value.artifacts) &&
+    value.artifacts.every(isConfigArtifact) && Array.isArray(value.rulesBasis) &&
+    typeof value.historyRoot === "string" && Array.isArray(value.disclosure);
+}
+
+function isDiagnostic(value: unknown): boolean {
+  return isRecord(value) && typeof value.code === "string" && typeof value.message === "string" &&
+    ["info", "warning", "error"].includes(String(value.severity));
+}
+
+function isAnalysis(value: unknown): boolean {
+  return isRecord(value) && typeof value.syntaxOk === "boolean" && Array.isArray(value.diagnostics) &&
+    value.diagnostics.every(isDiagnostic) && Array.isArray(value.imports) &&
+    (value.frontmatter === null || Array.isArray(value.frontmatter));
+}
+
+function isResolvedConfig(value: unknown): boolean {
+  return isRecord(value) && agents.has(String(value.agent)) && typeof value.folder === "string" &&
+    Array.isArray(value.stack) &&
+    value.stack.every((entry) => isRecord(entry) && typeof entry.targetId === "string" &&
+      typeof entry.path === "string" && isRecord(entry.status) && typeof entry.depth === "number" &&
+      Array.isArray(entry.imports)) &&
+    Array.isArray(value.budgets) && isRecord(value.settings) && Array.isArray(value.diagnostics) &&
+    value.diagnostics.every(isDiagnostic) && typeof value.rulesBasis === "string" && Array.isArray(value.limitations);
+}
+
+function isConfigDocument(value: unknown): boolean {
+  return isRecord(value) && typeof value.targetId === "string" && typeof value.path === "string" &&
+    typeof value.text === "string" && typeof value.exists === "boolean" && isStringOrNull(value.digest) &&
+    isRecord(value.editability) && isAnalysis(value.analysis) && typeof value.snapshots === "number";
+}
+
+function isSaveCheck(value: unknown): boolean {
+  return isRecord(value) && isAnalysis(value.analysis) && isStringOrNull(value.blocked) &&
+    Array.isArray(value.secrets) && Array.isArray(value.security) && typeof value.conflict === "boolean" &&
+    typeof value.sharedSecretRisk === "boolean" && typeof value.unchanged === "boolean" &&
+    isStringOrNull(value.currentDigest);
+}
+
+function isSnapshot(value: unknown): boolean {
+  return isRecord(value) && typeof value.id === "string" && typeof value.createdAt === "string" &&
+    isStringOrNull(value.digest) && isNumberOrNull(value.bytes) && typeof value.reason === "string";
+}
+
+function isTemplate(value: unknown): boolean {
+  return isRecord(value) && typeof value.id === "string" && agents.has(String(value.agent)) &&
+    typeof value.label === "string" && typeof value.relativePath === "string" &&
+    typeof value.needsName === "boolean" && typeof value.body === "string";
+}
+
+export function getConfigInventory(folder?: string | null): Promise<ConfigInventory> {
+  if (!inTauri()) return demoConfig.inventory(folder ?? null);
+  return configCall("config_inventory", { folder: folder ?? null }, isConfigInventory, "config inventory");
+}
+
+export function resolveConfig(folder: string): Promise<ResolvedConfig[]> {
+  if (!inTauri()) return demoConfig.resolve(folder);
+  return configCall("config_resolve", { folder }, isArrayOf(isResolvedConfig), "config resolution");
+}
+
+export function readConfig(targetId: string): Promise<ConfigDocument> {
+  if (!inTauri()) return demoConfig.read(targetId);
+  return configCall("config_read", { targetId }, isConfigDocument, "config file");
+}
+
+export function checkConfig(targetId: string, text: string, base: string | null): Promise<ConfigSaveCheck> {
+  if (!inTauri()) return demoConfig.check(targetId, text, base);
+  return configCall("config_check", { targetId, text, base }, isSaveCheck, "config check");
+}
+
+export function saveConfig(targetId: string, text: string, base: string | null): Promise<ConfigSaveOutcome> {
+  if (!inTauri()) return demoConfig.save(targetId, text, base);
+  return configCall("config_save", { targetId, text, base },
+    (value) => isRecord(value) && typeof value.digest === "string" && isSnapshot(value.snapshot), "config save");
+}
+
+export function configHistory(targetId: string): Promise<ConfigSnapshot[]> {
+  if (!inTauri()) return demoConfig.history(targetId);
+  return configCall("config_history", { targetId }, isArrayOf(isSnapshot), "config history");
+}
+
+export function configSnapshot(targetId: string, snapshotId: string): Promise<ConfigSnapshotText> {
+  if (!inTauri()) return demoConfig.snapshot(targetId, snapshotId);
+  return configCall("config_snapshot", { targetId, snapshotId },
+    (value) => isRecord(value) && typeof value.exists === "boolean" && isStringOrNull(value.text), "config snapshot");
+}
+
+/** Put a snapshot back; resolves to the new digest, or `null` if the file was removed. */
+export function restoreConfig(targetId: string, snapshotId: string, base: string | null): Promise<string | null> {
+  if (!inTauri()) return demoConfig.restore(targetId, snapshotId, base);
+  return configCall("config_restore", { targetId, snapshotId, base }, isStringOrNull, "config restore");
+}
+
+/** Delete snapshots for one file, or every file's when `targetId` is null. */
+export function purgeConfigHistory(targetId: string | null): Promise<number> {
+  if (!inTauri()) return demoConfig.purge(targetId);
+  return configCall("config_purge", { targetId }, (value) => typeof value === "number", "history purge");
+}
+
+export function configTemplates(): Promise<ConfigTemplate[]> {
+  if (!inTauri()) return demoConfig.templates();
+  return configCall("config_templates", {}, isArrayOf(isTemplate), "config templates");
+}
+
+/** Where a template would be saved. Nothing is written until a save. */
+export function newConfigFile(templateId: string, folder: string | null, name: string | null): Promise<NewConfigTarget> {
+  if (!inTauri()) return demoConfig.newFile(templateId, folder, name);
+  return configCall("config_new", { templateId, folder, name },
+    (value) => isRecord(value) && typeof value.targetId === "string" && typeof value.path === "string" &&
+      typeof value.exists === "boolean" && isTemplate(value.template), "new config file");
+}
+
+export function revealConfig(targetId: string): Promise<void> {
+  if (!inTauri()) return Promise.reject(new Error("Showing files in their folder requires the desktop app."));
+  return invoke<void>("config_reveal", { targetId }).catch((failure) => { throw asConfigError(failure); });
+}
+
+export function configEvidence(folder: string, targetIds: string[]): Promise<ConfigEvidence[]> {
+  if (!inTauri()) return demoConfig.evidence(folder, targetIds);
+  return configCall("config_evidence", { folder, targetIds },
+    isArrayOf((value) => isRecord(value) && typeof value.targetId === "string" &&
+      typeof value.sessionsSeen === "number" && typeof value.sessionsExamined === "number"), "config evidence");
+}
+
+/** Current digests, to notice files changed outside the editor. */
+export function probeConfig(targetIds: string[]): Promise<ConfigProbe[]> {
+  if (!inTauri()) return demoConfig.probe(targetIds);
+  return configCall("config_probe", { targetIds },
+    isArrayOf((value) => isRecord(value) && typeof value.targetId === "string" && isStringOrNull(value.digest)), "config probe");
+}
+
+export function configCliVersions(refresh = false): Promise<CliVersion[]> {
+  if (!inTauri()) return demoConfig.cliVersions();
+  return configCall("config_cli_versions", { refresh },
+    isArrayOf((value) => isRecord(value) && agents.has(String(value.agent)) && isStringOrNull(value.version)), "CLI versions");
+}
+
+/** The native folder picker; `null` when cancelled. */
+export function pickConfigFolder(start?: string | null): Promise<string | null> {
+  if (!inTauri()) return Promise.resolve(demoConfig.demoProject);
+  return configCall("config_pick_folder", { start: start ?? null }, isStringOrNull, "folder picker");
 }

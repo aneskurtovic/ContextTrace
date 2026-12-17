@@ -8,6 +8,7 @@
 //! that does not exist yet.
 
 pub mod archive;
+pub mod config;
 pub mod corpus;
 pub mod cost;
 pub mod diagnostics;

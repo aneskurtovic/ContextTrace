@@ -12,6 +12,7 @@ use ct_domain::{
     SessionId, SessionNotificationCheckpoint,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -89,13 +90,14 @@ impl FileNotificationStore {
                 path: path.display().to_string(),
                 detail: error.to_string(),
             })?;
-        // Old feed records retain the provenance needed to qualify their keys.
+        // Old feed records retain the provenance needed to migrate their keys.
         // Keep old tombstones too, but never use an unqualified key to suppress
         // another agent/session. Existing checkpoints still govern replay.
+        let mut keys: HashSet<_> = state.dedupe_keys.iter().cloned().collect();
         for record in &mut state.records {
             let key = record.candidate.qualified_dedupe_key();
             record.candidate.dedupe_key = key.clone();
-            if !state.dedupe_keys.contains(&key) {
+            if keys.insert(key.clone()) {
                 state.dedupe_keys.push(key);
             }
         }
@@ -211,25 +213,27 @@ impl NotificationStore for FileNotificationStore {
     ) -> PortResult<Option<NotificationRecord>> {
         let mut candidate = candidate.clone();
         candidate.dedupe_key = candidate.qualified_dedupe_key();
-        self.mutate(|state| {
-            if state.dedupe_keys.contains(&candidate.dedupe_key) {
-                return Ok(None);
-            }
-            let id = state.next_id.saturating_add(1);
-            state.next_id = id;
-            let record = NotificationRecord {
-                id,
-                detected_at_ms,
-                catch_up,
-                candidate: candidate.clone(),
-                read_at_ms: None,
-                dismissed_at_ms: None,
-                os_delivery: OsDeliveryStatus::NotRequested,
-            };
-            state.dedupe_keys.push(candidate.dedupe_key.clone());
-            state.records.push(record.clone());
-            Ok(Some(record))
-        })
+        let _guard = self.lock();
+        let mut state = self.read_unlocked()?;
+        if state.dedupe_keys.contains(&candidate.dedupe_key) {
+            return Ok(None);
+        }
+        let id = state.next_id.saturating_add(1);
+        state.next_id = id;
+        state.dedupe_keys.push(candidate.dedupe_key.clone());
+        let record = NotificationRecord {
+            id,
+            detected_at_ms,
+            catch_up,
+            candidate,
+            read_at_ms: None,
+            dismissed_at_ms: None,
+            os_delivery: OsDeliveryStatus::NotRequested,
+        };
+        state.records.push(record.clone());
+        prune_records(&mut state, now_ms());
+        self.write_unlocked(&state)?;
+        Ok(Some(record))
     }
 
     fn records(&self, before_id: Option<u64>, limit: usize) -> PortResult<Vec<NotificationRecord>> {
@@ -427,6 +431,45 @@ mod tests {
             .insert(&codex, now, true)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn a_legacy_contributor_record_suppresses_alerts_for_the_same_item_on_later_turns() {
+        use ct_domain::TurnNumber;
+
+        let scratch = Scratch::new();
+        let store = FileNotificationStore::at(&scratch.0);
+        let now = now_ms();
+        let old_key = "contributor:session:1:item-8";
+        let mut contributor = candidate(old_key);
+        contributor.rule = NotificationRuleId::LargeContributor;
+        contributor.location.turn = Some(TurnNumber::new(1).unwrap());
+        contributor.evidence = NotificationEvidence::LargeContributor {
+            item_id: "item-8".into(),
+            label: "Context item".into(),
+            tokens: 20_000,
+            share: 0.3,
+        };
+        store.insert(&contributor, now, false).unwrap().unwrap();
+        store
+            .mutate(|state| {
+                state.records[0].candidate.dedupe_key = old_key.into();
+                state.dedupe_keys = vec![old_key.into()];
+                Ok(())
+            })
+            .unwrap();
+
+        let reopened = FileNotificationStore::at(&scratch.0);
+        contributor.location.turn = Some(TurnNumber::new(2).unwrap());
+        contributor.dedupe_key = "item-8".into();
+        assert!(reopened.insert(&contributor, now, false).unwrap().is_none());
+        assert_eq!(reopened.records(None, 10).unwrap().len(), 1);
+
+        reopened.clear_history().unwrap();
+        let reopened = FileNotificationStore::at(&scratch.0);
+        assert!(reopened.insert(&contributor, now, false).unwrap().is_none());
+        contributor.location.session_id = SessionId::new("other").unwrap();
+        assert!(reopened.insert(&contributor, now, false).unwrap().is_some());
     }
 
     #[test]

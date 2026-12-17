@@ -307,19 +307,28 @@ mod tests {
     struct FixedHasher;
 
     #[test]
-    fn snapshots_and_unrelated_instruction_files_do_not_imply_drift() {
+    fn changing_snapshots_tool_lists_and_unrelated_files_do_not_imply_drift() {
         let mut events = vec![injection("CLAUDE.md", 10), injection("AGENTS.md", 20)];
         for event in &mut events {
             if let EventKind::ContextInjection { mechanism, .. } = &mut event.kind {
                 *mechanism = "nested_memory".into();
             }
         }
-        for chars in [100, 200, 300] {
-            let mut event = injection("prompt snapshot", chars);
-            if let EventKind::ContextInjection { mechanism, .. } = &mut event.kind {
-                *mechanism = "prompt_snapshot".into();
+        for mechanism in [
+            "prompt_snapshot",
+            "deferred_tools_record",
+            "additional_tools",
+        ] {
+            for chars in [100, 200] {
+                let mut event = injection(mechanism, chars);
+                if let EventKind::ContextInjection {
+                    mechanism: kind, ..
+                } = &mut event.kind
+                {
+                    *kind = mechanism.into();
+                }
+                events.push(event);
             }
-            events.push(event);
         }
         let session = AgentSession::new(
             SessionId::new("snapshots").unwrap(),
@@ -330,11 +339,8 @@ mod tests {
             vec![],
         );
         let report = inspect(&session);
-        assert_eq!(report.observations.len(), 5, "keep attachment evidence");
-        assert!(
-            report.changes.is_empty(),
-            "growing snapshots are not instructions"
-        );
+        assert_eq!(report.observations.len(), 8, "keep attachment evidence");
+        assert!(report.changes.is_empty());
     }
 
     impl ContentHasher for FixedHasher {

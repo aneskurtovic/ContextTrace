@@ -160,9 +160,7 @@ impl Default for NotificationSettings {
                 delivery: FeedAndOs,
                 tokens: 5_000,
             },
-            instruction_drift: DeliveryRuleSettings {
-                delivery: FeedAndOs,
-            },
+            instruction_drift: DeliveryRuleSettings { delivery: FeedOnly },
             cost_budget_micros: None,
             cost_budget: DeliveryRuleSettings {
                 delivery: FeedAndOs,
@@ -280,7 +278,11 @@ impl NotificationCandidate {
                 self.location.session_id
             )
         };
-        if self.dedupe_key.starts_with(&prefix) {
+        if let NotificationEvidence::LargeContributor { item_id, .. } = &self.evidence {
+            // A contributor keeps its identity as it carries forward across turns.
+            // Derive the same key from records saved before this rule used item IDs.
+            format!("{prefix}contributor:{item_id}")
+        } else if self.dedupe_key.starts_with(&prefix) {
             self.dedupe_key.clone()
         } else {
             format!("{prefix}{}", self.dedupe_key)
@@ -364,6 +366,10 @@ mod tests {
         assert_eq!(settings.context_pressure.warning, 0.75);
         assert_eq!(settings.context_pressure.critical, 0.90);
         assert_eq!(settings.compaction.delivery, NotificationDelivery::FeedOnly);
+        assert_eq!(
+            settings.instruction_drift.delivery,
+            NotificationDelivery::FeedOnly
+        );
         assert!(settings.secret_exposure.delivery.includes_os());
         assert_eq!(settings.cost_budget_micros, None);
     }

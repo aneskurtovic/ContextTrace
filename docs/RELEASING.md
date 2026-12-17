@@ -1,37 +1,29 @@
 # Windows release procedure
 
-The release target is Windows x64. A version-matched `v<version>` tag is
-packaged by the trusted Windows release workflow. The workflow validates that
-the Git tag, desktop version and workspace package versions agree, then stages
-these six files for the release:
+The trusted Woodpecker Windows agent packages, publishes and verifies every
+version tag. The standard Windows x64 release has six assets.
 
-- `ContextTrace-<version>-windows-x64-setup.exe` — per-user NSIS installer;
-- `ContextTrace-<version>-windows-x64-setup.exe.sig` — updater signature;
-- `latest.json` — updater feed metadata;
+- `ContextTrace-<version>-windows-x64-setup.exe` — per-user NSIS installer
+- `ContextTrace-<version>-windows-x64-setup.exe.sig` — updater signature
+- `latest.json` — updater feed metadata
 - `ContextTrace-<version>-windows-x64-portable.zip` — desktop executable,
-  license and portable-use notes;
-- `ContextTrace-<version>-windows-x64-cli.zip` — `ct.exe` and license;
-- `SHA256SUMS.txt` — checksums for the downloadable files.
+  license and portable-use notes
+- `ContextTrace-<version>-windows-x64-cli.zip` — `ct.exe` and license
+- `SHA256SUMS.txt` — checksums for the downloadable files
 
 The tag pipeline's Linux gate waits for successful `windows`, `rust` and
 `frontend` Woodpecker **push** statuses on the exact tagged commit. The Windows
-push check runs only on `main`, so the tag does not repeat those three checks.
-Missing or pending checks wait for up to one hour; failed checks stop the
-release. The Windows release workflow then signs and stages the six files,
+push check runs on `main`, and the tag reuses those three checks. The Linux
+gate has no release credentials and waits up to an hour for pending checks.
+A failed required check stops the release. The Windows workflow signs and stages the files,
 creates a public prerelease, uploads the files, checks all uploaded digests,
 and promotes the release to stable. The updater reads the
 stable `releases/latest/download/latest.json` feed, so the prerelease remains
 outside its update channel until all assets are verified. `latest.json` is
 uploaded last, and the final promotion explicitly sets and verifies GitHub's
-latest stable release pointer. A failed or interrupted publish can be retried:
-matching assets are reused, missing assets are uploaded, and mismatched assets
-stop the run.
-
-Add a fine-grained repository token with Contents: write permission as the
-protected Woodpecker secret `GITHUB_RELEASE_TOKEN`, restricted to the `tag`
-event. The release workflow uses it only in the final publishing step; tests
-and packaging do not receive it. Only trusted maintainers may create version
-tags, because the tag workflow also receives the updater signing key.
+latest stable release pointer. Retry failures through Woodpecker for the same
+tag. The publisher reuses assets with matching digests, uploads missing ones
+and stops on mismatches.
 
 ## Before tagging
 
@@ -40,46 +32,32 @@ tags, because the tag workflow also receives the updater signing key.
    `crates/ct-ui/src-tauri/tauri.conf.json` (plus their lockfiles).
    Add user-facing notes in `docs/releases/v<version>.md`; the Woodpecker
    publisher uses that file as the release description when present.
-2. Confirm the fixture manifest and compatibility regression validator pass.
-3. Confirm the updater signing key is configured as a protected tag-only
-   release secret. Never commit it or expose it to build/test steps.
-4. Confirm only trusted maintainers can create release tags. Never run
-   untrusted pull-request code on a self-hosted Windows runner with access to
-   the signing secret.
-5. Ensure the tagged commit was pushed to `main` and its Woodpecker push checks
-   are present. The release gate waits for those checks to pass before it uses
-   the Windows runner for packaging.
-
-The release script builds the production desktop binary before restoring the
-updater private key to the process environment for NSIS bundling. The key is
-cleared immediately afterwards. The publishing step reads only the staged
-assets and uses a separate token with repository Contents write permission;
-it never receives the updater private key.
+2. Run the [fixture manifest and validator regression checks](CI.md#local-checks).
+3. Configure the two Woodpecker secrets for the `tag` event only.
+   - `TAURI_SIGNING_PRIVATE_KEY` goes to packaging. Keep it stable because
+     installed apps trust its embedded public key. The workflow supplies an
+     empty password for the current unencrypted key. The packaging script
+     removes it from the build process environment, restores it for bundling,
+     then clears it.
+   - `GITHUB_RELEASE_TOKEN` goes to publishing. Use a fine-grained token
+     scoped to this repository with **Contents** write permission.
+4. Restrict release tags to trusted maintainers and keep untrusted
+   pull-request code off the Windows release runner.
+5. Push the exact commit to `main` and confirm its Woodpecker push checks are
+   present. Create and push the version tag for that commit.
 
 ## Verify the published release
 
-The Woodpecker Windows tag pipeline must perform packaging, publishing, and
-published-asset verification on its configured Windows agent. Do not replace
-those gates with commands run from an interactive workstation. The pipeline
-checks the staged files against `SHA256SUMS.txt`, compares GitHub's uploaded
-asset digests with the same checksums, checks that updater signature metadata
-matches the staged `.sig` file and that the installer URL is version-pinned,
-and confirms the latest stable release pointer. These publication checks do
-not perform a clean-host in-app signature verification or an Authenticode check.
-These commands are useful when investigating an artifact, but are not a
-substitute for the Woodpecker result:
+Record the result from the Windows tag pipeline. It verifies staged updater
+signatures and the feed's version-pinned asset URLs, compares GitHub's asset
+digests with the staged SHA-256 values, and checks that the release is
+stable and latest. The public updater feed is
+`https://github.com/aneskurtovic/ContextTrace/releases/latest/download/latest.json`.
 
-```powershell
-Get-Content .\SHA256SUMS.txt
-Get-FileHash .\ContextTrace-<version>-windows-x64-setup.exe -Algorithm SHA256
-Get-FileHash .\ContextTrace-<version>-windows-x64-setup.exe.sig -Algorithm SHA256
-Get-FileHash .\latest.json -Algorithm SHA256
-Get-FileHash .\ContextTrace-<version>-windows-x64-portable.zip -Algorithm SHA256
-Get-FileHash .\ContextTrace-<version>-windows-x64-cli.zip -Algorithm SHA256
-```
+## Clean-host acceptance
 
-After publication, separately validate the downloaded updater feed and
-portable desktop startup. On a separate clean Windows host:
+Record these results separately after publication. Use a separate clean
+Windows host for the installed and portable checks.
 
 1. install without administrator elevation and launch from the Start menu;
 2. confirm discovery and inspection for both supported agent log formats;
@@ -104,12 +82,9 @@ portable desktop startup. On a separate clean Windows host:
    with a replacement directory plus subagent parent routing. Confirm visible
    terminal behavior and report CLI versions; stub tests do not close this gate.
 
-The Woodpecker tag pipeline publishes automatically after its validation,
-packaging and uploaded-asset checks pass. The separate-host checks remain the
-post-publication acceptance pass; they do not control release creation. The
-development installer without Authenticode signing can trigger SmartScreen; do not describe a
-release as signed unless Windows reports a valid Authenticode signature and
-the updater's Tauri signature also verifies.
+Tauri updater verification and Windows Authenticode are separate checks.
+Report each explicitly. An installer without Authenticode can trigger
+SmartScreen even when the Tauri updater signature verifies.
 
 ## Optional macOS release inputs
 

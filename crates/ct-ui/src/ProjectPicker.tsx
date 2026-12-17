@@ -17,10 +17,15 @@ function label(option: ProjectOption): string {
   return `${option.label}${option.directoryState === 'missing' ? ' · folder missing' : ''} · ${option.count}`;
 }
 
-export default function ProjectPicker({ options, value, onChange }: {
+export default function ProjectPicker({ options, value, onChange, ariaLabel = 'Filter sessions by project', anyLabel = 'All projects', compact = false }: {
   options: ProjectOption[];
   value: ProjectFilter;
   onChange: (value: ProjectFilter) => void;
+  ariaLabel?: string;
+  /** The label of the "no particular project" choice. */
+  anyLabel?: string;
+  /** Only the list itself, without the visibility controls. */
+  compact?: boolean;
 }) {
   const [preferences, setPreferences] = useState(readPreferences);
   const [expanded, setExpanded] = useState(false);
@@ -43,12 +48,12 @@ export default function ProjectPicker({ options, value, onChange }: {
   }
 
   return <>
-    <select aria-label="Filter sessions by project" value={value.kind === 'path' ? value.path : value.kind}
+    <select aria-label={ariaLabel} value={value.kind === 'path' ? value.path : value.kind}
       onChange={(event) => {
         const chosen = event.target.value;
         onChange(chosen === 'any' || chosen === 'unrecorded' || chosen === 'temporary' ? { kind: chosen } : { kind: 'path', path: chosen });
       }}>
-      <option value="any">All projects</option>
+      <option value="any">{anyLabel}</option>
       {selectedMissing && value.kind === 'path' && <option value={value.path} title={value.path}>
         {current ? `${label(current)} · selected` : `${projectName(value.path)} · no sessions for this agent`}
       </option>}
@@ -60,7 +65,7 @@ export default function ProjectPicker({ options, value, onChange }: {
         {folded.map((option) => <option key={option.path} value={option.path!} title={option.path!}>{label(option)}</option>)}
       </optgroup>}
     </select>
-    <div className="project-controls">
+    {!compact && <div className="project-controls">
       {temporary.length > 0 && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {expanded ? 'Collapse' : 'Expand'} temporary folders ({temporary.length})
       </button>}
@@ -83,6 +88,6 @@ export default function ProjectPicker({ options, value, onChange }: {
         </label>)}
         {storageError && <p role="alert">{storageError}</p>}
       </details>
-    </div>
+    </div>}
   </>;
 }

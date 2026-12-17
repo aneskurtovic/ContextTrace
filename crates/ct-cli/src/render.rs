@@ -42,10 +42,158 @@ pub fn roots(app: &ContextTrace, archive_root: &str) {
             println!("    {path}");
         }
     }
-    println!("\nNothing is written to them.\n");
-    println!("It writes to one directory, and only when you archive or export a session:\n");
+    println!("\nSession logs and history are never written.\n");
+    println!("It writes to one directory, and only when you archive or export a session");
+    println!("or save a configuration file in the desktop Config view:\n");
     println!("  {archive_root}\n");
+    println!("The desktop Config view also writes the agent configuration files you edit");
+    println!("(CLAUDE.md, AGENTS.md, settings.json, config.toml and similar), only when you");
+    println!("save, keeping the previous version under config-history in that directory.");
+    println!("This command-line tool never edits configuration.\n");
     println!("Nothing leaves this machine either way.");
+}
+
+fn config_size(artifact: &ct_domain::config::ConfigArtifact) -> String {
+    match (&artifact.presence, artifact.estimated_tokens) {
+        (ct_domain::config::Presence::Missing, _) => "-".into(),
+        (_, Some(tokens)) => format!("~{tokens} tok"),
+        (ct_domain::config::Presence::File { bytes, .. }, None) => format!("{bytes} B"),
+        _ => "-".into(),
+    }
+}
+
+pub fn config_inventory(inventory: &ct_application::config::ConfigInventory, json: bool) {
+    if json {
+        print_json(inventory);
+        return;
+    }
+    match &inventory.project {
+        Some(project) => println!("Configuration for {project}\n"),
+        None => println!("User configuration\n"),
+    }
+    if inventory.artifacts.is_empty() {
+        println!("No configuration files found.");
+        return;
+    }
+    println!(
+        "{:<7} {:<13} {:<15} {:<10} {:>10}  FILE",
+        "AGENT", "KIND", "SCOPE", "SHARING", "SIZE"
+    );
+    for artifact in &inventory.artifacts {
+        let agent = if artifact.agent == AgentKind::Codex {
+            "codex"
+        } else {
+            "claude"
+        };
+        let sharing = match artifact.sharing {
+            ct_domain::config::Sharing::Tracked => "git",
+            ct_domain::config::Sharing::Ignored => "ignored",
+            ct_domain::config::Sharing::Untracked => "untracked",
+            ct_domain::config::Sharing::Personal => "personal",
+            ct_domain::config::Sharing::NoRepository => "no repo",
+            ct_domain::config::Sharing::Unknown => "?",
+        };
+        let label = if artifact.placeholder {
+            format!("{} (not created)", artifact.label)
+        } else {
+            artifact.label.clone()
+        };
+        println!(
+            "{:<7} {:<13} {:<15} {:<10} {:>10}  {}",
+            agent,
+            artifact.kind.label(),
+            artifact.scope.label(),
+            sharing,
+            config_size(artifact),
+            label
+        );
+    }
+    println!("\nLoading rules: {}", inventory.rules_basis.join("; "));
+}
+
+pub fn config_resolved(resolved: &[ct_domain::config::ResolvedConfig], json: bool) {
+    use ct_domain::config::LoadStatus;
+    if json {
+        print_json(resolved);
+        return;
+    }
+    for config in resolved {
+        let agent = if config.agent == AgentKind::Codex {
+            "Codex"
+        } else {
+            "Claude Code"
+        };
+        println!("{agent} in {}", config.folder);
+        if let Some(root) = &config.project_root {
+            println!("Project root: {root}");
+        }
+        println!();
+        for entry in &config.stack {
+            let status = match &entry.status {
+                LoadStatus::Loaded => "loaded".to_string(),
+                LoadStatus::Truncated { kept_bytes } => format!("cut at {kept_bytes} B"),
+                LoadStatus::Dropped { reason } => format!("dropped: {reason}"),
+                LoadStatus::Shadowed { by } => format!("hidden by {by}"),
+                LoadStatus::Ignored { reason } => format!("ignored: {reason}"),
+            };
+            let indent = "  ".repeat(entry.depth as usize + 1);
+            println!(
+                "{indent}{:<44} {:<34} ~{:>6} tok  {status}",
+                entry.label,
+                entry.timing.label(),
+                entry.estimated_tokens
+            );
+        }
+        for budget in &config.budgets {
+            let limit = budget
+                .limit
+                .map(|limit| format!(" of {limit}"))
+                .unwrap_or_default();
+            let unit = match budget.unit {
+                ct_domain::config::BudgetUnit::Bytes => "bytes",
+                ct_domain::config::BudgetUnit::Lines => "lines",
+                ct_domain::config::BudgetUnit::Tokens => "estimated tokens",
+            };
+            println!("\n{}: {}{limit} {unit}", budget.label, budget.used);
+        }
+        if !config.diagnostics.is_empty() {
+            println!();
+            config_lint(&config.diagnostics, false);
+        }
+        for limitation in &config.limitations {
+            println!("note: {limitation}");
+        }
+        println!("Rules: {}\n", config.rules_basis);
+    }
+}
+
+pub fn config_lint(diagnostics: &[ct_domain::config::ConfigDiagnostic], json: bool) {
+    if json {
+        print_json(diagnostics);
+        return;
+    }
+    if diagnostics.is_empty() {
+        println!("No configuration problems found.");
+        return;
+    }
+    for diagnostic in diagnostics {
+        let severity = match diagnostic.severity {
+            ct_domain::config::Severity::Error => "error",
+            ct_domain::config::Severity::Warning => "warning",
+            ct_domain::config::Severity::Info => "info",
+        };
+        let location = match (&diagnostic.path, diagnostic.line) {
+            (Some(path), Some(line)) => format!(" {path}:{line}"),
+            (Some(path), None) => format!(" {path}"),
+            _ => String::new(),
+        };
+        println!(
+            "{severity} {}{location}\n    {}",
+            diagnostic.code, diagnostic.message
+        );
+    }
+    let (errors, warnings, infos) = ct_application::config::severity_counts(diagnostics);
+    println!("\n{errors} errors, {warnings} warnings, {infos} notes");
 }
 
 /// The last component of a project path, for a column narrow enough to leave

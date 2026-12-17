@@ -26,6 +26,11 @@ use crate::model::session::{AgentKind, AgentSession, SessionDescriptor};
 use crate::model::tokens::TokenCount;
 use std::fmt;
 
+pub use crate::config::ports::{
+    ConfigFs, ConfigHistoryStore, ConfigLayout, ConfigSnapshot, ConfigWriteError, ConfigWriter,
+    ExpectedContent, FsKind, FsStat, NoVcs, VcsProbe,
+};
+
 /// One display block within a recorded conversation item. These classifications
 /// describe the reader's view only; they never change parsed events or accounting.
 pub struct TranscriptBlock {

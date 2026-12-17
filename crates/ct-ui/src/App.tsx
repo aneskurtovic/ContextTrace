@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -10,6 +12,7 @@ import {
 } from "react";
 import * as api from "./api";
 import ProjectPicker from './ProjectPicker';
+import ConfigView, { type ConfigRequest } from './ConfigView';
 import TranscriptContent from "./TranscriptContent";
 import {
   errorMessage,
@@ -276,6 +279,7 @@ function SessionListItem({
   // union tells the compiler `parent` is a string in this branch.
   const role = session.threadRole;
   const name = sessionName(session);
+  const size = formatBytes(session.sizeBytes);
   return (
     <div className="session-list-entry">
     <button
@@ -284,7 +288,7 @@ function SessionListItem({
       aria-current={selected ? "true" : undefined}
       aria-label={`${agentLabel(session.agent)} session: ${name}, ${projectName(session.project)}, ${shortId(session.id)}${
         role.kind === "subagent" ? `, subagent of ${shortId(role.parent)}` : ""
-      }`}
+      }, session log size ${size}`}
     >
       <AgentMark agent={session.agent} />
       <span className="session-copy">
@@ -302,12 +306,15 @@ function SessionListItem({
         </span>
         <span
           className="session-meta"
-          title={`${session.project ?? "Unrecorded project"}${session.gitBranch ? ` · branch ${session.gitBranch}` : ""} · ${shortId(session.id)} · ${formatBytes(session.sizeBytes)}${role.kind === "subagent" ? ` · subagent of ${shortId(role.parent)}` : ""}`}
+          title={`${session.project ?? "Unrecorded project"}${session.gitBranch ? ` · branch ${session.gitBranch}` : ""} · ${shortId(session.id)} · ${size}${role.kind === "subagent" ? ` · subagent of ${shortId(role.parent)}` : ""}`}
         >
           {projectName(session.project)}
         </span>
       </span>
-      <span className="session-activity">{formatActivity(session.lastActivity)}</span>
+      <span className="session-activity">
+        <span>{formatActivity(session.lastActivity)}</span>
+        <span title="Session log size">{size}</span>
+      </span>
     </button>
     <button type="button" className="session-resume" onClick={onResume} aria-haspopup="dialog"
       aria-label={`${role.kind === 'subagent' ? 'Resume parent of' : 'Resume'} ${agentLabel(session.agent)} conversation: ${name}`}
@@ -1200,7 +1207,17 @@ const COMPOSITION_ITEM_PREVIEW_LIMIT = 8;
  * reported total precisely because it is *not* attributable to logged items,
  * so "no items found" would state the opposite of what the row measures.
  */
+/** Opens the Config destination at a folder, optionally on one file there. */
+type OpenConfig = (folder: string | null, focusPath?: string | null) => void;
+const OpenConfigContext = createContext<OpenConfig | null>(null);
+
+/** Instruction and project-config items are files the Config view can open. */
+function isConfigSource(source: string): boolean {
+  return source.startsWith("instruction file") || source.startsWith("project config");
+}
+
 function CompositionFile({ item, session, turn }: { item: ContextItemSummary; session: SessionSummary; turn: number }) {
+  const openConfig = useContext(OpenConfigContext);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const target = item.fileTarget;
@@ -1218,6 +1235,9 @@ function CompositionFile({ item, session, turn }: { item: ContextItemSummary; se
       : <strong className="composition-item-label" title={target.path}>{item.label}</strong>}
     <div className="composition-file-actions">
       {available && <button type="button" disabled={busy} onClick={() => void act("reveal")}>Show in folder</button>}
+      {openConfig && isConfigSource(item.source) && target.status === "file" && target.resolvedPath && (
+        <button type="button" onClick={() => openConfig(session.project ?? null, target.resolvedPath)}>Open in Config</button>
+      )}
       <button type="button" onClick={() => {
         setError(null);
         Promise.resolve().then(() => {
@@ -2940,25 +2960,40 @@ function CorpusPanel({
           </div>
         </div>
         <ol>
-          {report.largestSessions.map((rank) => (
-            <li key={`${rank.agent}:${rank.id}`}>
-              <button
-                type="button"
-                className="corpus-ranked-open"
-                aria-label={`Open session ${rank.title ?? projectName(rank.project)} from ${projectName(rank.project)}`}
-                onClick={() => onOpenSession({ agent: rank.agent, id: rank.id })}
-              >
-                <AgentMark agent={rank.agent} />
-                <span className="corpus-ranked-copy">
-                  <strong>{rank.title ?? projectName(rank.project)}</strong>
-                  <small>
-                    {projectName(rank.project)} · {shortId(rank.id)} · {rank.turns} turns
-                  </small>
-                </span>
-                <b>{formatTokens(rank.peakPromptTokens)} prompt tokens</b>
-              </button>
-            </li>
-          ))}
+          {report.largestSessions.map((rank) => {
+            const project = projectName(rank.project);
+            const title = rank.title ?? project;
+            const { lastActivity } = rank;
+            const activityDate = lastActivity
+              ? new Date(lastActivity).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })
+              : null;
+            return (
+              <li key={`${rank.agent}:${rank.id}`}>
+                <button
+                  type="button"
+                  className="corpus-ranked-open"
+                  aria-label={`Open session ${title} from ${project}, last activity ${activityDate ?? "unknown"}`}
+                  onClick={() => onOpenSession({ agent: rank.agent, id: rank.id })}
+                >
+                  <AgentMark agent={rank.agent} />
+                  <span className="corpus-ranked-copy">
+                    <strong>{title}</strong>
+                    <small>
+                      {project} · {shortId(rank.id)} · {rank.turns} turns
+                    </small>
+                  </span>
+                  <span className="corpus-ranked-stats">
+                    <b>{formatTokens(rank.peakPromptTokens)} prompt tokens</b>
+                    <small>
+                      {lastActivity
+                        ? <>Last activity · <time dateTime={lastActivity}>{activityDate}</time></>
+                        : "Last activity unknown"}
+                    </small>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ol>
       </section>
 
@@ -3925,9 +3960,9 @@ const NOTIFICATION_RULES: Array<{
   { id: 'secretExposure', label: 'Secret exposure', detail: 'A new potential credential enters context.' },
   { id: 'formatDrift', label: 'Format drift', detail: 'An agent writes an event type ContextTrace has not seen.' },
   { id: 'compaction', label: 'Compaction', detail: 'The agent compacts its context.' },
-  { id: 'contextDominance', label: 'Context dominance', detail: 'One contributor dominates the prompt.', unit: '%' },
+  { id: 'contextDominance', label: 'Context dominance', detail: 'Alerts once per item when it reaches the token or share threshold.', unit: '%' },
   { id: 'residualStep', label: 'Hidden-context change', detail: 'Unlogged context changes materially.', unit: 'tokens' },
-  { id: 'instructionDrift', label: 'Instruction drift', detail: 'Recorded instructions no longer match disk.' },
+  { id: 'instructionDrift', label: 'Instruction drift', detail: 'The recorded size of an instruction changes within a session.' },
   { id: 'contextWaste', label: 'Context waste', detail: 'Duplicate or low-information content exceeds budget.', unit: 'tokens' },
   { id: 'costBudget', label: 'Cost budget', detail: 'Observed or projected session cost crosses the configured budget.', unit: 'USD' },
 ];
@@ -4334,7 +4369,20 @@ export default function App() {
   // "what happened across everything" is the question you have before you know
   // which session to look at. The sweep behind it is cached to disk, so this
   // costs a read rather than a rescan on every launch.
-  const [corpusOpen, setCorpusOpen] = useState(true);
+  const [destination, setDestination] = useState<"corpus" | "session" | "config">("corpus");
+  const corpusOpen = destination === "corpus";
+  const sessionOpen = destination === "session";
+  // Config stays mounted once visited, so unsaved edits survive a trip to a
+  // session and back.
+  const [configVisited, setConfigVisited] = useState(false);
+  const [configRequest, setConfigRequest] = useState<ConfigRequest>({ folder: null, focusPath: null, request: 0 });
+  const openConfig = useCallback<OpenConfig>((folder, focusPath = null) => {
+    setConfigVisited(true);
+    setDestination("config");
+    if (folder || focusPath) {
+      setConfigRequest((current) => ({ folder, focusPath, request: current.request + 1 }));
+    }
+  }, []);
   // Which session the turn-comparison panel's right side names, when it is
   // not the currently open session's own slider turn. `crossTurnInput` stays
   // a string rather than a number so the field can sit empty mid-edit
@@ -4507,7 +4555,7 @@ export default function App() {
         closePalette();
       } else if (event.key === 'Escape' && notificationDrawerOpen) {
         setNotificationDrawerOpen(false);
-      } else if (!event.ctrlKey && !event.metaKey && !event.altKey && /^[1-5]$/.test(event.key) && !corpusOpen && sameSession(detailFor, selected)) {
+      } else if (!event.ctrlKey && !event.metaKey && !event.altKey && /^[1-5]$/.test(event.key) && sessionOpen && sameSession(detailFor, selected)) {
         const target = event.target;
         const typing = target instanceof HTMLElement && (
           target.isContentEditable ||
@@ -4523,7 +4571,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [closePalette, corpusOpen, detailFor, notificationDrawerOpen, onboardingOpen, openPalette, paletteOpen, selected, resumeTarget]);
+  }, [closePalette, sessionOpen, detailFor, notificationDrawerOpen, onboardingOpen, openPalette, paletteOpen, selected, resumeTarget]);
 
   // Recomputed when the agent, subagent, or search filter changes, so the
   // count beside an option always describes what selecting it would actually
@@ -4951,8 +4999,8 @@ export default function App() {
   }, [liveFollow, selected]);
 
   useEffect(() => {
-    if (liveFollow && (corpusOpen || activeView !== "overview")) setLiveFollow(false);
-  }, [activeView, corpusOpen, liveFollow]);
+    if (liveFollow && (!sessionOpen || activeView !== "overview")) setLiveFollow(false);
+  }, [activeView, sessionOpen, liveFollow]);
 
   const compareSession = useCallback(async (value: string) => {
     const request = ++compareRequest.current;
@@ -5034,7 +5082,7 @@ export default function App() {
    * where the app starts.
    */
   const selectSession = useCallback((session: SessionKey) => {
-    setCorpusOpen(false);
+    setDestination("session");
     if (isMobileViewport) {
       setSidebarCollapsed(true);
       pendingSessionFocus.current = `${session.agent}:${session.id}`;
@@ -5045,7 +5093,7 @@ export default function App() {
 
   const selectMemoryHit = useCallback((hit: MemoryHit) => {
     const destination = { agent: hit.agent, id: hit.sessionId };
-    setCorpusOpen(false);
+    setDestination("session");
     if (isMobileViewport) {
       setSidebarCollapsed(true);
       pendingSessionFocus.current = `${destination.agent}:${destination.id}`;
@@ -5068,7 +5116,7 @@ export default function App() {
     setNotificationDrawerOpen(false);
     setNotificationSettingsOpen(false);
     const destination = { agent: notification.location.agent, id: notification.location.sessionId };
-    setCorpusOpen(false);
+    setDestination("session");
     setSelected((current) => sameSession(current, destination) ? current : destination);
     // Any finding naming a record lands in Conversation, from every tab.
     const recordRoute = notification.location.sourceLine != null || notification.location.turn != null;
@@ -5480,6 +5528,20 @@ export default function App() {
       run: () => setActiveView("evidence"),
     }] : []),
     {
+      id: "config",
+      label: "Open Config",
+      kind: "Go to",
+      shortcut: "",
+      run: () => openConfig(null),
+    },
+    ...(visibleDetail?.session.project ? [{
+      id: "config-folder",
+      label: `Config for ${projectName(visibleDetail.session.project)}`,
+      kind: "Go to",
+      shortcut: "",
+      run: () => openConfig(visibleDetail.session.project),
+    }] : []),
+    {
       id: "theme",
       label: `Switch to ${theme === "dark" ? "light" : "dark"} theme`,
       kind: "View",
@@ -5553,6 +5615,7 @@ export default function App() {
   };
 
   return (
+    <OpenConfigContext.Provider value={openConfig}>
     <div
       className={resizing ? "app-shell resizing" : "app-shell"}
       data-theme={theme}
@@ -5699,16 +5762,25 @@ export default function App() {
           type="button"
           className={corpusOpen ? "corpus-entry active" : "corpus-entry"}
           aria-pressed={corpusOpen}
-          onClick={() => setCorpusOpen(true)}
+          onClick={() => setDestination("corpus")}
         >
           <span aria-hidden="true">◫</span>
           <span>All sessions</span>
         </button>
-        {corpusOpen && visibleDetail && (
+        <button
+          type="button"
+          className={destination === "config" ? "corpus-entry active" : "corpus-entry"}
+          aria-pressed={destination === "config"}
+          onClick={() => openConfig(null)}
+        >
+          <span aria-hidden="true">⚙</span>
+          <span>Config</span>
+        </button>
+        {!sessionOpen && visibleDetail && (
           <button
             type="button"
             className="return-session-entry"
-            onClick={() => setCorpusOpen(false)}
+            onClick={() => setDestination("session")}
           >
             Return to <strong>{sessionName(visibleDetail.session)}</strong>
           </button>
@@ -5785,7 +5857,7 @@ export default function App() {
           </span>
         </div>
 
-        {!loadingSessions && selected && !selectedInResults && !corpusOpen && (
+        {!loadingSessions && selected && !selectedInResults && sessionOpen && (
           <div className="session-result-notice" role="status">
             <span>{hasActiveSessionFilters ? "The open session is outside the current filters." : "The open session is beyond the first page."}</span>
             {hasActiveSessionFilters && <button
@@ -5803,7 +5875,7 @@ export default function App() {
           </div>
         )}
 
-        {selected && !selectedInResults && !corpusOpen && visibleDetail && (
+        {selected && !selectedInResults && sessionOpen && visibleDetail && (
           <div className="open-session-pin">
             <div>Open session · outside the current results</div>
             <SessionListItem
@@ -5954,7 +6026,7 @@ export default function App() {
       >
         {/* The tab strip names views of the selected session, so it is absent
             while the corpus is open rather than sitting there disabled. */}
-        {!corpusOpen && visibleDetail && (
+        {sessionOpen && visibleDetail && (
         <div id="session-context-heading" className="session-context-bar" tabIndex={-1}>
           <div className="session-context-title">
             <AgentMark agent={visibleDetail.session.agent} />
@@ -5975,11 +6047,16 @@ export default function App() {
               {visibleDetail.source?.kind === "archive" && (
                 <span>Archive copy{visibleDetail.source.differsFromSource ? " · redacted" : ""}</span>
               )}
+              {visibleDetail.session.project && (
+                <button type="button" className="session-config-link" onClick={() => openConfig(visibleDetail.session.project)}>
+                  Config for this folder
+                </button>
+              )}
             </div>
           </details>
         </div>
         )}
-        {!corpusOpen && (
+        {sessionOpen && (
         <nav className="workspace-tabs" aria-label="Session views" role="tablist">
           {WORKSPACE_VIEWS.map((view) => (
             <button
@@ -6036,7 +6113,7 @@ export default function App() {
         {startup?.warnings.map((warning) => (
           <div className="warning-banner" key={warning} role="status">{warning}</div>
         ))}
-        {corpusOpen ? (
+        {destination === "config" ? null : corpusOpen ? (
           <CorpusPanel
             demoData={demoData}
             projectFilter={projectFilter}
@@ -6136,15 +6213,17 @@ export default function App() {
           session={visibleDetail?.session ?? null}
           modelUsage={visibleDetail?.modelUsage ?? []}
           unattributedModelTurns={visibleDetail?.unattributedModelTurns ?? 0}
-          enabled={!corpusOpen && activeView === "chat" && visibleDetail != null}
+          enabled={sessionOpen && activeView === "chat" && visibleDetail != null}
           onTurn={selectTranscriptTurn}
           highlightLine={visibleDetail && sameSession(notificationHighlight, visibleDetail.session) ? notificationHighlight!.line : null}
           highlightTurn={visibleDetail && sameSession(notificationHighlight, visibleDetail.session) ? notificationHighlight?.turn ?? null : null}
           highlightRequest={notificationHighlight?.request ?? 0}
         />
+        {configVisited && <ConfigView active={destination === "config"} request={configRequest} />}
       </div>
       </div>
       </div>
     </div>
+    </OpenConfigContext.Provider>
   );
 }

@@ -2,11 +2,12 @@
 
 use crate::{InstructionDrift, ResidualStep, SecretFinding};
 use ct_domain::{
-    AgentSession, ContextSnapshot, EventKind, NotificationCandidate, NotificationDelivery,
-    NotificationEvidence, NotificationLocation, NotificationRuleId, NotificationSettings,
-    NotificationSeverity, PressureBand, SessionNotificationCheckpoint, TurnNumber,
+    AgentSession, ContextItemId, ContextSnapshot, EventKind, NotificationCandidate,
+    NotificationDelivery, NotificationEvidence, NotificationLocation, NotificationRuleId,
+    NotificationSettings, NotificationSeverity, PressureBand, SessionNotificationCheckpoint,
+    TurnNumber,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CostBudgetObservation {
@@ -561,8 +562,9 @@ fn evaluate_deep(
     inputs: NotificationInputs<'_>,
     out: &mut Vec<NotificationCandidate>,
 ) {
+    let mut contributor_ids = HashSet::new();
     for snapshot in inputs.snapshots {
-        evaluate_snapshot(session, snapshot, settings, out);
+        evaluate_snapshot(session, snapshot, settings, &mut contributor_ids, out);
     }
     for finding in inputs.secret_findings {
         push_secret(session, finding, settings, out);
@@ -592,6 +594,7 @@ fn evaluate_snapshot(
     session: &AgentSession,
     snapshot: &ContextSnapshot,
     settings: &NotificationSettings,
+    contributor_ids: &mut HashSet<ContextItemId>,
     out: &mut Vec<NotificationCandidate>,
 ) {
     let rule = settings.large_contributor;
@@ -600,6 +603,7 @@ fn evaluate_snapshot(
             .largest_contributors(20)
             .into_iter()
             .filter(|item| item.tokens >= rule.tokens || item.share >= rule.share)
+            .filter(|item| contributor_ids.insert(item.id.clone()))
         {
             let evidence = NotificationEvidence::LargeContributor {
                 item_id: item.id.to_string(),
@@ -609,12 +613,7 @@ fn evaluate_snapshot(
             };
             out.push(candidate(
                 session,
-                format!(
-                    "contributor:{}:{}:{}",
-                    session.id(),
-                    snapshot.turn(),
-                    item.id
-                ),
+                item.id.to_string(),
                 NotificationRuleId::LargeContributor,
                 NotificationSeverity::Warning,
                 rule.delivery,
@@ -971,6 +970,71 @@ mod tests {
             NotificationInputs::default(),
         );
         assert!(result.candidates.is_empty());
+    }
+
+    #[test]
+    fn context_dominance_alerts_once_per_item_at_its_first_qualifying_turn() {
+        use ct_domain::{
+            ContextCategory, ContextItem, ContextSource, FileId, SourceRef, TokenCount,
+        };
+
+        let session = session(&[40_000; 3], 100_000);
+        let prior = SessionNotificationCheckpoint::baseline(session.agent(), session.id().clone());
+        let settings = NotificationSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let snapshot = |turn, entries: &[(&str, u32)]| {
+            let items = entries
+                .iter()
+                .map(|&(label, tokens)| ContextItem {
+                    id: ContextItemId::new(label),
+                    category: ContextCategory::ToolOutputs,
+                    label: label.into(),
+                    source: ContextSource::Unknown,
+                    tokens: TokenCount::observed(tokens),
+                    first_seen_turn: None,
+                    provenance: ct_domain::Provenance::observed(SourceRef::new(FileId(0), 0, 0, 1)),
+                    preview: None,
+                    content_measurement: None,
+                })
+                .collect();
+            ContextSnapshot::assemble(
+                session.id().clone(),
+                session.agent(),
+                TurnNumber::new(turn).unwrap(),
+                None,
+                items,
+                TokenCount::observed(40_000),
+                40_000 - entries.iter().map(|(_, tokens)| tokens).sum::<u32>(),
+                Some(100_000),
+                None,
+            )
+            .unwrap()
+        };
+        let snapshots = [
+            snapshot(1, &[("retained", 9_000)]),
+            snapshot(2, &[("retained", 11_000)]),
+            snapshot(3, &[("retained", 12_000), ("new", 10_000)]),
+        ];
+        let result = NotificationEngine::evaluate(
+            &session,
+            &prior,
+            &settings,
+            NotificationInputs {
+                snapshots: &snapshots,
+                ..Default::default()
+            },
+        );
+        let contributors: Vec<_> = result
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.rule == NotificationRuleId::LargeContributor)
+            .collect();
+        assert_eq!(contributors.len(), 2);
+        assert_eq!(contributors[0].location.turn, TurnNumber::new(2).ok());
+        assert_eq!(contributors[1].location.turn, TurnNumber::new(3).ok());
+        assert_ne!(contributors[0].dedupe_key, contributors[1].dedupe_key);
     }
 
     #[test]

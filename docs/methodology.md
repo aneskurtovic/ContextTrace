@@ -4,8 +4,8 @@ ContextTrace separates what an agent explicitly recorded from reconstructed
 or estimated values. This page explains the measurements without using private
 session corpus statistics. All examples are schematic.
 
-Back to the [README](../README.md) · see also [formats](formats.md) and
-[architecture](architecture.md).
+See [format compatibility](FORMAT-COMPATIBILITY.md) for input records and
+[cache and context usage](cache-and-context-usage.md) for cache shares and pricing.
 
 ## Observed totals and estimated items
 
@@ -67,10 +67,40 @@ not as zero-sized prompts. `ct trace` answers whether an item is present in a
 reconstructed turn; absence from an unreconstructable turn is unknown, not an
 eviction.
 
+## Configuration estimates and evidence
+
+The Config view and `ct config` predict what an agent would load from the files
+on disk. They do not observe it. Every token figure there is an estimate: Claude
+Code files use the code-density heuristic, because no local Claude tokenizer
+exists, and Codex files use the o200k tokenizer where it loads. Neither counts
+the agent's own system prompt, tool definitions or formatting. A file's
+estimate is a size comparison, not a prediction of a turn's reported total.
+
+The loading rules (search order, imports, size limits, which files are lazy)
+follow each agent's documentation as of the date shown in the view and in
+`ct config resolve`. A different CLI version can load files differently, so the
+installed versions are shown beside the rules basis.
+
+Evidence from sessions is limited to what the logs record:
+
+- Claude Code records instruction files it loads lazily (for example a
+  subfolder's `CLAUDE.md` when the agent first works there) and the skills it
+  uses, with their paths. For those files the view counts recent sessions that
+  recorded them and whether the newest recorded body still matches the file.
+- Files Claude Code loads into its startup prompt are not recorded as separate
+  items. Neither is Codex's per-file instruction loading. For those files, a
+  lack of evidence is expected and is not evidence that a file was skipped.
+- Only the most recent sessions in the folder are examined. A file can be used
+  in older sessions, or only in another folder.
+
+Evidence can confirm that a recorded session loaded a file. It cannot prove
+that a session did not load one, or that the model followed what it loaded.
+
 ## Safety and reproducibility
 
 Session logs may contain prompts, code and credentials. ContextTrace reads
-agent roots without modifying them; examples and committed fixtures are
+agent roots without modifying them, and the configuration editor's write
+policy refuses session data and credential files; examples and committed fixtures are
 synthetic or redacted. A local corpus sweep is useful for detecting drift but
 is machine-specific evidence. The public compatibility claim is bounded by
 the committed producer-version fixtures and tests.

@@ -48,14 +48,14 @@ fn target<'a>(
     }
 }
 
-fn program(agent: AgentKind) -> &'static str {
+pub(super) fn program(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Codex => "codex",
         AgentKind::ClaudeCode => "claude",
     }
 }
 
-fn executable(agent: AgentKind) -> Option<PathBuf> {
+pub(super) fn executable(agent: AgentKind) -> Option<PathBuf> {
     let name = program(agent);
     let mut directories: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|paths| {

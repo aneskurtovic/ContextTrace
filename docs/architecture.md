@@ -1,121 +1,89 @@
 # Architecture
 
-How the code is arranged, which rules the type system enforces rather than
-documents, and how the whole thing is tested.
-
-Back to the [README](../README.md) · see also [formats](./formats.md) and
-[methodology](./methodology.md).
-
-## Two principles that shape the code
-
-**Observed vs reconstructed.** Agent logs are not a perfect record of the API
-request. Every figure carries its provenance, and the distinction is enforced by
-the type system rather than by documentation — see
-[`TokenCount`](../crates/ct-domain/src/model/tokens.rs), whose variants presentation
-code must match on before it can extract a number.
-
-**Adapter-based.** Agent formats are foreign models behind anti-corruption
-layers. An additional agent needs an adapter implementing the domain port, composition
-root registration, fixture evidence and any required CLI/desktop presentation.
-
-## Ports and adapters
-
-Ports and adapters, with the dependency rule enforced by Cargo rather than by
-convention.
-
+```text
+ct-cli ──┐
+         ├── ct-runtime ──┬── ct-application ──┐
+ct-ui ───┘                └── ct-adapters ─────┴── ct-domain
 ```
-             ct-cli              ct-ui
-                 \                /
-                  \  ct-runtime  /
-                   /            \
-      ct-application            ct-adapters
-                   \            /
-                    ct-domain
-```
-
-Every arrow points inward. `ct-domain` depends on nothing but `serde` and
-`chrono`. `ct-adapters` implements ports declared in `ct-domain` and never calls
-into `ct-application`. `ct-runtime` is the shared composition root that selects
-concrete adapters and tokenizers once for both driving interfaces.
 
 | Crate | Responsibility |
 |---|---|
-| `ct-domain` | Entities, value objects, the `AgentSession` and `ContextSnapshot` aggregates, domain services, port traits. No I/O. |
-| `ct-application` | Use cases orchestrating domain services over ports. |
-| `ct-adapters` | Driven adapters: per-agent ACLs, token estimators, filesystem raw-event source. |
-| `ct-runtime` | Shared composition root used by CLI and desktop. |
-| `ct-cli` | The `ct` binary and terminal presentation. |
-| `ct-ui` | Tauri v2 desktop driving adapter and React interface. |
+| `ct-domain` | Session and snapshot models, token confidence, calibration and port traits. The `config` module models configuration files, load stacks and findings, and holds the pure write policy (`classify_target`). |
+| `ct-application` | Use cases such as reconstruction, comparison, exports and notifications. `ConfigWorkbench` inventories, resolves, checks, saves and restores configuration files; `config_evidence` matches them against recorded sessions. |
+| `ct-adapters` | Agent parsers, filesystem access, tokenizers and price catalog access. For configuration: the Claude Code and Codex layouts (where each agent looks and how it loads), bounded local reads, the atomic writer, snapshot history and the git probe. |
+| `ct-runtime` | Shared adapter and tokenizer configuration, including the configuration workbench and its history folder. |
+| `ct-cli` | Terminal commands, machine-readable output and the local stdio MCP server. `ct config` and the MCP configuration tools read only. |
+| `ct-ui` | Tauri commands and the React desktop interface, including the Config view, the only place configuration is written. |
 
-The analysis crates and CLI keep a deliberately small dependency surface.
-Tauri necessarily adds the native window/webview stack; it is isolated in
-`ct-ui`, and both interfaces share their concrete adapter and tokenizer choices
-through `ct-runtime`.
+The domain layer has no I/O or agent-specific formats. New agent support
+starts with the domain port, runtime registration and fixtures. See the
+[fixture update procedure](FORMAT-COMPATIBILITY.md#update-procedure).
 
-## Invariants worth knowing
+## Context invariants
 
-**Confidence never launders upward.** Combining an observed fact with an
-estimated one yields an estimate. There is no path by which a guess becomes a
-measurement.
+[`TokenCount`](../crates/ct-domain/src/model/tokens.rs) retains the confidence
+of a measurement. Combining observed and estimated values yields an estimate.
+The snapshot constructor checks that item counts plus the residual equal the
+declared total. See [methodology](methodology.md) for how calibration and
+incomplete evidence affect those values.
 
-**A context snapshot always adds up.** `ContextSnapshot` can only be built with
-item tokens plus the unattributed residual equalling the reported total. An
-inconsistent breakdown is unrepresentable, not merely discouraged.
+Content analysis uses fingerprints of model-visible payloads for duplicate
+groups. Opaque content is skipped. Compressibility ranks likely low-information
+items and cannot determine whether a block was needed. Use
+`ct context --no-content-analysis` to skip this pass.
 
-**Exact duplicate content is named and costed.** On `ct context`'s opt-in
-analysis path — opt-in in that only `ct context` triggers this load path, so
-every other command never pays for it, not that `ct context` itself needs a
-flag; its own terminal output prints the findings by default — each adapter
-reduces model-visible content to a fixed-size identity, excluding
-retry-specific transport ids. Other commands do not pay to analyse content
-they never compare. `ct context` groups equal identities,
-reports the tokens occupied by every copy and the avoidable tokens after the
-first, and includes all groups in `--json`. Content the log hides — notably
-Claude Code's redacted thinking — is not fingerprinted, because an exact-match
-claim cannot be made from it.
+## Archive storage and recovery
 
-**Low-information blocks are ranked, not called removable.** The same opt-in
-pass records each visible payload's DEFLATE size without retaining its content.
-`ct context` ranks large, unusually compressible items by
-`tokens × (1 − compressed/original)`, shows the ten strongest findings and
-includes all of them in `--json`. The number is explicitly a waste *score*:
-compression reveals repetition, but cannot prove which repeated structure the
-model did not need.
+`manifest.ndjson` records the latest acknowledged revision for each agent and
+session ID. New copies use `sessions/<agent>/<id>.<sha256>.jsonl`. Entries without
+`versioned_copy` still resolve to `sessions/<agent>/<id>.jsonl`. Older app
+versions cannot read the new revision layout.
 
-## Component status
+Writers coordinate through an OS-held `writer.lock` and use unique scratch
+files. The lock file can remain after the handle is released. Copied bytes
+are synced before their manifest entry. An interrupted manifest tail is
+retained and isolated from subsequent entries, and failed metadata commits
+preserve previous acknowledged copies.
 
-| Component | Status |
-|---|---|
-| `ct-domain` — model, ports, calibration, filtering | Implemented |
-| `ct-adapters` — Codex ACL, Claude Code ACL, tokenizers, raw source, tool targets | Implemented |
-| `ct-application` — use cases, diagnostics, secret scan/redaction, NDJSON export, item lifecycle, diff, growth | Implemented |
-| `ct-runtime` — shared CLI/desktop composition root | Implemented |
-| `ct-cli` — the commands listed in the [README](../README.md#commands) | Implemented |
-| `ct-ui` — Tauri v2 + React paged search, growth, composition, contributor lifecycle and Context Doctor | Implemented, including project organization and native agent resume |
-| Standalone JSONL fixture files | Implemented |
-| Reproducible CI, installable release artifacts, release documentation | Woodpecker validates main and packages/publishes version tags |
-| Session metadata search | Implemented server-side with explicit paging |
-| SQLite index | Deferred until measured desktop performance requires it |
+Keep the entire archive directory when recovering metadata. Unreferenced
+revisions are retained and a retry can reuse an intact digest-named copy.
+General orphan reconciliation is unavailable. Local file-sync tests cover the
+write protocol. Power-loss durability depends on the filesystem.
 
-Formatting, Rust lint/tests, frontend tests/build and the fixture compatibility
-validators are the repeatable local gates. CI runs portable checks on Linux and
-the native Tauri/MSVC build plus Windows-specific CLI smokes on Windows. See
-[CI](CI.md) for the current commands and the limits of what those checks prove.
-The [roadmap](ROADMAP.md) records non-committal future areas; release gates are in the [release procedure](RELEASING.md).
+## Config write protocol
 
-## Fixtures
+Session logs are never written. Configuration files are written only by the
+desktop Config view, and only through this sequence:
 
-The fixture set combines synthetic parser contracts with explicitly catalogued,
-minimal redacted captures. The compatibility manifest records each fixture's
-producer version, provenance and semantic capabilities. It contains no
-unredacted prompts, source, tool output, identifiers or credentials.
+1. **Discovery names the file.** The inventory, the resolved stack and the
+   template picker register each file under an opaque target id. The webview
+   sends ids, never paths, to read, check or save. A folder path is accepted
+   only for discovery and must be an existing absolute local directory.
+2. **Policy approves the path.** `classify_target` is the only constructor of
+   an `EditableTarget`. It refuses session data, credentials (`.env`,
+   `auth.json`, `.credentials.json`), files an agent maintains itself
+   (`~/.claude.json`, remote and policy caches), managed policy, anything under
+   `.git`, and paths that are not configuration files of a known shape.
+   Credential files are not read either.
+3. **A check runs before the diff.** `ConfigWorkbench::check` parses the new
+   text in its format and blocks saving a JSON or TOML file that does not
+   parse. It lists changes that can run code or widen permissions (hooks,
+   allow rules, MCP servers, sandbox and approval settings), which the user
+   confirms explicitly. It also warns about credential-shaped values on added
+   lines, reporting the kind and line but never the value. Secret findings
+   warn and never block.
+4. **A snapshot is kept before any write.** The bytes about to be replaced, or
+   the fact that the file did not exist, are recorded under
+   `<archive root>/config-history`, keeping the newest 50 per file and 90 days.
+   If the snapshot fails, nothing is written.
+5. **The replacement is atomic and guarded.** The writer creates a new file
+   beside the target, syncs it, compares the target's SHA-256 with the digest
+   the editor started from immediately before renaming, and renames it over
+   the original. A different digest is a conflict: the view shows both
+   versions instead of overwriting. Links and paths through junctions are
+   refused. On Windows, a rename blocked by another process is retried
+   briefly. Line endings and a byte-order mark are preserved.
 
-## Testing approach
-
-Fixtures include a deliberate unknown-event case to assert graceful
-degradation. Private session corpora are never committed; optional local
-format-drift sweeps run against user-selected data and are not part of the CI
-fixture corpus. The fixture catalog is the reproducible public compatibility
-evidence; it is not an automatic capture of upstream agent releases.
-
-See the [compatibility policy](FORMAT-COMPATIBILITY.md) for coverage limits.
+A restore follows the same steps, so restoring is itself undoable. The open
+file's digest is polled every few seconds, so an edit made by an agent CLI or
+another editor while the file is open is noticed before a save.

@@ -44,7 +44,7 @@ impl InstructionFileReader for LocalInstructionFileReader {
     }
 }
 
-fn read_bounded(
+pub(crate) fn read_bounded(
     file: File,
     metadata: &Metadata,
     limit: u64,
@@ -64,7 +64,7 @@ fn read_bounded(
     Ok(bytes)
 }
 
-fn reject_links(path: &Path) -> Result<(), InstructionReadError> {
+pub(crate) fn reject_links(path: &Path) -> Result<(), InstructionReadError> {
     let mut prefix = PathBuf::new();
     for component in path.components() {
         prefix.push(component);
@@ -83,7 +83,7 @@ fn reject_links(path: &Path) -> Result<(), InstructionReadError> {
     Ok(())
 }
 
-fn is_link(metadata: &Metadata) -> bool {
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -96,7 +96,7 @@ fn is_link(metadata: &Metadata) -> bool {
 }
 
 #[cfg(windows)]
-fn local_drive(path: &Path) -> bool {
+pub(crate) fn local_drive(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -113,7 +113,7 @@ fn local_drive(path: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn local_drive(_path: &Path) -> bool {
+pub(crate) fn local_drive(_path: &Path) -> bool {
     true
 }
 

@@ -1,6 +1,29 @@
 import type {
   Agent,
   ArchiveHolding,
+  CliVersion,
+  ConfigArtifact,
+  ConfigArtifactKind,
+  ConfigDiagnostic,
+  ConfigDocument,
+  ConfigEvidence,
+  ConfigFileAnalysis,
+  ConfigFileFormat,
+  ConfigFrontmatterField,
+  ConfigInventory,
+  ConfigLoadTiming,
+  ConfigProbe,
+  ConfigSaveCheck,
+  ConfigSaveOutcome,
+  ConfigScope,
+  ConfigSecretWarning,
+  ConfigSecurityChange,
+  ConfigSnapshot,
+  ConfigSnapshotText,
+  ConfigStackEntry,
+  ConfigTemplate,
+  NewConfigTarget,
+  ResolvedConfig,
   ArchiveIntegritySummary,
   ArchiveVerification,
   Comparability,
@@ -150,7 +173,7 @@ export const demoNotificationSettings: NotificationSettings = {
     compaction: { delivery: 'feed', threshold: null },
     contextDominance: { delivery: 'feed', threshold: 25 },
     residualStep: { delivery: 'feedAndOs', threshold: 5_000 },
-    instructionDrift: { delivery: 'feedAndOs', threshold: null },
+    instructionDrift: { delivery: 'feed', threshold: null },
     contextWaste: { delivery: 'feed', threshold: 10_000 },
     costBudget: { delivery: 'off', threshold: null },
   },
@@ -1305,13 +1328,469 @@ export const demoCorpus: CorpusReport = {
     ["claude-opus-4.5", 1_872],
   ],
   largestSessions: [
-    { id: demoSessions[0].id, agent: "codex", title: demoSessions[0].title!.text, project: demoSessions[0].project, turns: 425, peakPromptTokens: 536_766, outputTokens: 214_882, costMicros: 402_110_000 },
-    { id: demoSessions[3].id, agent: "claude-code", title: demoSessions[3].title!.text, project: demoSessions[3].project, turns: 249, peakPromptTokens: 360_770, outputTokens: 152_004, costMicros: 210_400_000 },
-    { id: demoSessions[2].id, agent: "codex", title: demoSessions[2].title!.text, project: demoSessions[2].project, turns: 131, peakPromptTokens: 260_176, outputTokens: 88_113, costMicros: 96_220_000 },
+    { id: demoSessions[0].id, agent: "codex", title: demoSessions[0].title!.text, project: demoSessions[0].project, lastActivity: demoSessions[0].lastActivity, turns: 425, peakPromptTokens: 536_766, outputTokens: 214_882, costMicros: 402_110_000 },
+    { id: demoSessions[3].id, agent: "claude-code", title: demoSessions[3].title!.text, project: demoSessions[3].project, lastActivity: demoSessions[3].lastActivity, turns: 249, peakPromptTokens: 360_770, outputTokens: 152_004, costMicros: 210_400_000 },
+    { id: demoSessions[2].id, agent: "codex", title: demoSessions[2].title!.text, project: demoSessions[2].project, lastActivity: demoSessions[2].lastActivity, turns: 131, peakPromptTokens: 260_176, outputTokens: 88_113, costMicros: 96_220_000 },
   ],
   costliestSessions: [
-    { id: demoSessions[0].id, agent: "codex", title: demoSessions[0].title!.text, project: demoSessions[0].project, turns: 425, peakPromptTokens: 536_766, outputTokens: 214_882, costMicros: 402_110_000 },
-    { id: demoSessions[3].id, agent: "claude-code", title: demoSessions[3].title!.text, project: demoSessions[3].project, turns: 249, peakPromptTokens: 360_770, outputTokens: 152_004, costMicros: 210_400_000 },
+    { id: demoSessions[0].id, agent: "codex", title: demoSessions[0].title!.text, project: demoSessions[0].project, lastActivity: demoSessions[0].lastActivity, turns: 425, peakPromptTokens: 536_766, outputTokens: 214_882, costMicros: 402_110_000 },
+    { id: demoSessions[3].id, agent: "claude-code", title: demoSessions[3].title!.text, project: demoSessions[3].project, lastActivity: demoSessions[3].lastActivity, turns: 249, peakPromptTokens: 360_770, outputTokens: 152_004, costMicros: 210_400_000 },
   ],
   cached: false,
 };
+
+/* ---------------------------------------------------------------------------
+ * Config demo: an in-memory stand-in for the desktop's config commands, so
+ * the Config view can be developed and tested without the bridge. Edits made
+ * here live only in this page.
+ * ------------------------------------------------------------------------- */
+
+const DEMO_HOME = "C:\\Users\\demo";
+const DEMO_PROJECT = "C:\\work\\ContextTrace";
+
+interface DemoConfigFile {
+  artifact: ConfigArtifact;
+  text: string | null;
+  history: Array<{ snapshot: ConfigSnapshot; text: string | null }>;
+}
+
+function demoDigest(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `demo-${hash.toString(16).padStart(8, "0")}`;
+}
+
+function demoTokens(text: string | null): number | null {
+  return text == null ? null : Math.ceil(text.length / 3.2);
+}
+
+const DEMO_TEXTS: Record<string, string> = {
+  userClaude: "# Personal preferences\n\n- Prefer small, reviewable diffs.\n- Ask before adding a dependency.\n",
+  userSettings: JSON.stringify({
+    model: "opus",
+    permissions: { allow: ["Bash(cargo test:*)", "Read(~/notes/**)"], deny: ["Read(./.env)"] },
+    hooks: { PostToolUse: [{ matcher: "Edit", hooks: [{ type: "command", command: "cargo fmt" }] }] },
+  }, null, 2) + "\n",
+  userSkill: "---\nname: review\ndescription: Review the current diff for correctness bugs.\n---\n\n# Review\n\nRead the diff, then list real defects only.\n",
+  codexConfig: "model = \"gpt-5-codex\"\napproval_policy = \"on-request\"\nproject_doc_max_bytes = 32768\n\n[mcp_servers.docs]\ncommand = \"docs-mcp\"\n",
+  codexAgents: "# Global Codex notes\n\nRun the test suite before finishing.\n",
+  projectClaude: "# ContextTrace\n\nLocal-first analysis of agent sessions.\n\n@docs/architecture.md\n\n## Rules\n\n- Never write session logs.\n- Run `cargo test --workspace` before finishing.\n<!-- maintainers: keep this file short -->\n",
+  architecture: "# Architecture\n\nHexagonal: ct-domain has no I/O; adapters implement its ports.\n",
+  projectSettings: JSON.stringify({ permissions: { allow: ["Bash(npm run test:*)"] } }, null, 2) + "\n",
+  rustRule: "---\npaths:\n  - \"crates/**/*.rs\"\n---\n\n# Rust\n\nUse `thiserror` only in adapters.\n",
+  projectAgents: "# ContextTrace for Codex\n\nSee CLAUDE.md; the same rules apply.\n",
+  uiClaude: "# Desktop UI\n\nRun `npx vitest run` from crates/ct-ui.\n",
+};
+
+function demoArtifact(
+  key: string,
+  agent: Agent,
+  kind: ConfigArtifactKind,
+  scope: ConfigScope,
+  format: ConfigFileFormat,
+  path: string,
+  label: string,
+  timing: ConfigLoadTiming,
+  text: string | null,
+  extra: Partial<ConfigArtifact> = {},
+): DemoConfigFile {
+  return {
+    artifact: {
+      targetId: `demo-${key}`,
+      agent,
+      kind,
+      scope,
+      format,
+      path,
+      label,
+      name: null,
+      presence: text == null ? { kind: "missing" } : { kind: "file", bytes: text.length, modified: Math.floor(now / 1000) - 3600 },
+      timing,
+      sharing: scope === "user" || scope === "managed" ? "personal" : scope === "projectLocal" ? "ignored" : "tracked",
+      editability: text == null ? { kind: "creatable" } : { kind: "editable" },
+      chars: text?.length ?? null,
+      lines: text == null ? null : text.split("\n").length - 1,
+      estimatedTokens: demoTokens(text),
+      placeholder: text == null,
+      ...extra,
+    },
+    text,
+    history: [],
+  };
+}
+
+function demoConfigFiles(project: string): DemoConfigFile[] {
+  const claude = `${DEMO_HOME}\\.claude`;
+  const codex = `${DEMO_HOME}\\.codex`;
+  return [
+    demoArtifact("user-claude", "claude-code", "instructions", "user", "markdown", `${claude}\\CLAUDE.md`, "CLAUDE.md", "startup", DEMO_TEXTS.userClaude),
+    demoArtifact("user-settings", "claude-code", "settings", "user", "json", `${claude}\\settings.json`, "settings.json", "settings", DEMO_TEXTS.userSettings),
+    demoArtifact("user-skill", "claude-code", "skill", "user", "markdown", `${claude}\\skills\\review\\SKILL.md`, "skills/review/SKILL.md", "startupMetadata", DEMO_TEXTS.userSkill, { name: "review" }),
+    demoArtifact("claude-json", "claude-code", "appState", "user", "json", `${DEMO_HOME}\\.claude.json`, ".claude.json", "settings", "{\n  \"numStartups\": 42\n}\n",
+      { editability: { kind: "readOnly", reason: "the agent maintains this file itself" } }),
+    demoArtifact("codex-config", "codex", "agentConfig", "user", "toml", `${codex}\\config.toml`, "config.toml", "settings", DEMO_TEXTS.codexConfig),
+    demoArtifact("codex-agents", "codex", "instructions", "user", "markdown", `${codex}\\AGENTS.md`, "AGENTS.md", "startup", DEMO_TEXTS.codexAgents),
+    demoArtifact("project-claude", "claude-code", "instructions", "project", "markdown", `${project}\\CLAUDE.md`, "CLAUDE.md", "startup", DEMO_TEXTS.projectClaude),
+    demoArtifact("architecture", "claude-code", "instructions", "project", "markdown", `${project}\\docs\\architecture.md`, "docs/architecture.md", "startup", DEMO_TEXTS.architecture),
+    demoArtifact("project-local", "claude-code", "instructions", "projectLocal", "markdown", `${project}\\CLAUDE.local.md`, "CLAUDE.local.md", "startup", null),
+    demoArtifact("project-settings", "claude-code", "settings", "project", "json", `${project}\\.claude\\settings.json`, ".claude/settings.json", "settings", DEMO_TEXTS.projectSettings),
+    demoArtifact("rust-rule", "claude-code", "rule", "project", "markdown", `${project}\\.claude\\rules\\rust.md`, ".claude/rules/rust.md", "pathScoped", DEMO_TEXTS.rustRule),
+    demoArtifact("project-agents", "codex", "instructions", "project", "markdown", `${project}\\AGENTS.md`, "AGENTS.md", "startup", DEMO_TEXTS.projectAgents),
+    demoArtifact("ui-claude", "claude-code", "instructions", "subdirectory", "markdown", `${project}\\crates\\ct-ui\\CLAUDE.md`, "crates/ct-ui/CLAUDE.md", "lazy", DEMO_TEXTS.uiClaude),
+  ];
+}
+
+const USER_SCOPES: ConfigScope[] = ["managed", "system", "plugin", "user"];
+
+function demoFrontmatter(text: string): ConfigFrontmatterField[] | null {
+  const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
+  if (!match) return null;
+  const known = new Set(["name", "description", "paths", "model", "tools", "allowed-tools"]);
+  const fields: ConfigFrontmatterField[] = [];
+  for (const line of match[1].split("\n")) {
+    const field = /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line);
+    if (field) fields.push({ key: field[1], value: field[2], known: known.has(field[1]) });
+    else if (fields.length && line.trim().startsWith("- ")) {
+      const last = fields[fields.length - 1];
+      last.value = [last.value, line.trim().slice(2)].filter(Boolean).join(", ");
+    }
+  }
+  return fields;
+}
+
+function demoAnalysis(file: DemoConfigFile, text: string): ConfigFileAnalysis {
+  const diagnostics: ConfigDiagnostic[] = [];
+  let syntaxOk = true;
+  if (file.artifact.format === "json") {
+    try { JSON.parse(text); } catch (error) {
+      syntaxOk = false;
+      diagnostics.push({ code: "CT-CFG-001", severity: "error", agent: file.artifact.agent, path: file.artifact.path, line: null, message: `Invalid JSON: ${(error as Error).message}` });
+    }
+  }
+  const imports = file.artifact.format === "markdown"
+    ? text.split("\n").flatMap((line, index) => {
+      const found = /^@(\S+)/.exec(line.trim());
+      return found ? [{ written: found[1], resolved: `${DEMO_PROJECT}\\${found[1].replace(/\//g, "\\")}`, line: index + 1, status: "loaded" as const }] : [];
+    })
+    : [];
+  return {
+    syntaxOk,
+    frontmatter: file.artifact.format === "markdown" ? demoFrontmatter(text) : null,
+    diagnostics,
+    imports,
+    loadedChars: text.replace(/<!--[\s\S]*?-->/g, "").length,
+  };
+}
+
+function demoSecrets(before: string, after: string): ConfigSecretWarning[] {
+  const previous = new Set(before.split("\n"));
+  return after.split("\n").flatMap((line, index) =>
+    !previous.has(line) && /(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})/.test(line)
+      ? [{ kind: "API key", line: index + 1 }]
+      : []);
+}
+
+function demoSecurity(file: DemoConfigFile, before: string, after: string): ConfigSecurityChange[] {
+  if (file.artifact.kind !== "settings" && file.artifact.kind !== "agentConfig") return [];
+  const changes: ConfigSecurityChange[] = [];
+  const grab = (text: string) => { try { return JSON.parse(text) as Record<string, unknown>; } catch { return {}; } };
+  const listOf = (value: Record<string, unknown>) => {
+    const permissions = value.permissions as Record<string, unknown> | undefined;
+    return new Set(Array.isArray(permissions?.allow) ? permissions!.allow.map(String) : []);
+  };
+  const was = listOf(grab(before));
+  for (const rule of listOf(grab(after))) {
+    if (!was.has(rule)) changes.push({ area: "Permissions", description: `Allows ${rule} without asking` });
+  }
+  if (JSON.stringify(grab(before).hooks ?? null) !== JSON.stringify(grab(after).hooks ?? null)) {
+    changes.push({ area: "Hooks", description: "Hook commands changed; hooks run shell commands automatically" });
+  }
+  return changes;
+}
+
+function demoConfigStore() {
+  let project = DEMO_PROJECT;
+  let files = demoConfigFiles(project);
+  const extra: DemoConfigFile[] = [];
+  const all = () => [...files, ...extra];
+  const find = (targetId: string) => {
+    const file = all().find((item) => item.artifact.targetId === targetId);
+    if (!file) return Promise.reject(new Error("This file is no longer listed. Refresh the Config view and open it again."));
+    return Promise.resolve(file);
+  };
+  const clone = <T,>(value: T): T => structuredClone(value);
+  const conflict = (file: DemoConfigFile) => Object.assign(
+    new Error("Not saved: the file changed on disk since it was opened. Review the newer version first."),
+    { kind: "conflict", currentDigest: file.text == null ? null : demoDigest(file.text) },
+  );
+  const refresh = (file: DemoConfigFile) => {
+    const text = file.text;
+    file.artifact.presence = text == null ? { kind: "missing" } : { kind: "file", bytes: text.length, modified: Math.floor(Date.now() / 1000) };
+    file.artifact.chars = text?.length ?? null;
+    file.artifact.lines = text == null ? null : text.split("\n").length - 1;
+    file.artifact.estimatedTokens = demoTokens(text);
+    file.artifact.placeholder = text == null;
+    if (file.artifact.editability.kind !== "readOnly") file.artifact.editability = { kind: text == null ? "creatable" : "editable" };
+  };
+  const record = (file: DemoConfigFile, reason: string) => {
+    file.history.unshift({
+      snapshot: {
+        id: `snap-${Date.now().toString(36)}-${file.history.length}`,
+        path: file.artifact.path,
+        createdAt: new Date().toISOString(),
+        digest: file.text == null ? null : demoDigest(file.text),
+        bytes: file.text?.length ?? null,
+        reason,
+      },
+      text: file.text,
+    });
+  };
+  const ensureProject = (folder: string | null) => {
+    if (folder && folder !== project) {
+      project = folder;
+      files = demoConfigFiles(project);
+    }
+  };
+  const stackFor = (agent: Agent, folder: string): ConfigStackEntry[] => {
+    const inScope = (file: DemoConfigFile) => file.artifact.agent === agent && file.artifact.kind !== "appState" &&
+      file.artifact.timing !== "settings" && file.text != null &&
+      (file.artifact.scope !== "subdirectory" || folder.toLowerCase().startsWith(file.artifact.path.toLowerCase().replace(/\\[^\\]+$/, "")));
+    return all().filter(inScope).map((file) => ({
+      targetId: file.artifact.targetId,
+      path: file.artifact.path,
+      label: file.artifact.label,
+      kind: file.artifact.kind,
+      scope: file.artifact.scope,
+      timing: file.artifact.timing,
+      status: { kind: "loaded" } as const,
+      countedBytes: file.text!.length,
+      estimatedTokens: demoTokens(file.text) ?? 0,
+      depth: file.artifact.label === "docs/architecture.md" ? 1 : 0,
+      imports: demoAnalysis(file, file.text!).imports,
+    }));
+  };
+  return {
+    demoProject: DEMO_PROJECT,
+    inventory(folder: string | null): Promise<ConfigInventory> {
+      ensureProject(folder);
+      const artifacts = all().filter((file) => (folder == null) === USER_SCOPES.includes(file.artifact.scope)).map((file) => file.artifact);
+      return Promise.resolve(clone({
+        project: folder,
+        repositoryRoot: folder,
+        artifacts,
+        roots: [
+          { agent: "claude-code" as const, key: "claude", path: `${DEMO_HOME}\\.claude` },
+          { agent: "codex" as const, key: "codex", path: `${DEMO_HOME}\\.codex` },
+          { agent: "codex" as const, key: "agents", path: `${DEMO_HOME}\\.agents` },
+        ],
+        rulesBasis: ["Claude Code docs, checked 2026-12-16", "Codex CLI docs, checked 2026-12-16"],
+        historyRoot: `${DEMO_HOME}\\AppData\\Local\\ContextTrace\\config-history`,
+        disclosure: [
+          "Session logs, history and credential files are never modified.",
+          "Config files are written only when you save, after a check and a diff.",
+          "The previous version of every saved file is kept in config-history (50 per file, 90 days).",
+        ],
+      }));
+    },
+    resolve(folder: string): Promise<ResolvedConfig[]> {
+      ensureProject(folder.toLowerCase().startsWith(project.toLowerCase()) ? project : folder);
+      const claudeStack = stackFor("claude-code", folder);
+      const codexStack = stackFor("codex", folder);
+      const codexBytes = codexStack.filter((entry) => entry.scope !== "user").reduce((sum, entry) => sum + entry.countedBytes, 0);
+      return Promise.resolve(clone([
+        {
+          agent: "claude-code" as const,
+          folder,
+          projectRoot: project,
+          stack: claudeStack,
+          budgets: [{ label: "MEMORY.md index", used: 0, limit: 200, unit: "lines" as const, detail: "Claude loads the first 200 lines of MEMORY.md" }],
+          settings: {
+            values: [
+              { key: "model", value: "\"opus\"", source: `${DEMO_HOME}\\.claude\\settings.json`, scope: "user" as const, locked: false, overridden: false },
+            ],
+            permissions: [
+              { list: "allow" as const, rule: "Bash(cargo test:*)", source: `${DEMO_HOME}\\.claude\\settings.json`, scope: "user" as const },
+              { list: "allow" as const, rule: "Bash(npm run test:*)", source: `${project}\\.claude\\settings.json`, scope: "project" as const },
+              { list: "deny" as const, rule: "Read(./.env)", source: `${DEMO_HOME}\\.claude\\settings.json`, scope: "user" as const },
+            ],
+            hooks: [
+              { event: "PostToolUse", matcher: "Edit", handler: "command", target: "cargo fmt", source: `${DEMO_HOME}\\.claude\\settings.json`, scope: "user" as const },
+            ],
+            mcpServers: [],
+          },
+          diagnostics: [
+            { code: "CT-CFG-031", severity: "warning" as const, agent: "claude-code" as const, path: `${project}\\CLAUDE.md`, line: 11, message: "HTML comments are stripped before loading; this text never reaches the model." },
+          ],
+          rulesBasis: "Claude Code docs, checked 2026-12-16",
+          limitations: ["Plugins installed through the marketplace are not inspected."],
+        },
+        {
+          agent: "codex" as const,
+          folder,
+          projectRoot: project,
+          stack: codexStack,
+          budgets: [{ label: "project_doc_max_bytes", used: codexBytes, limit: 32768, unit: "bytes" as const, detail: "Codex stops adding project instructions past this size" }],
+          settings: {
+            values: [
+              { key: "model", value: "\"gpt-5-codex\"", source: `${DEMO_HOME}\\.codex\\config.toml`, scope: "user" as const, locked: false, overridden: false },
+              { key: "approval_policy", value: "\"on-request\"", source: `${DEMO_HOME}\\.codex\\config.toml`, scope: "user" as const, locked: false, overridden: false },
+            ],
+            permissions: [],
+            hooks: [],
+            mcpServers: [
+              { agent: "codex" as const, name: "docs", transport: "stdio", target: "docs-mcp", enabled: true, source: `${DEMO_HOME}\\.codex\\config.toml`, scope: "user" as const, envKeys: [], overridden: false },
+            ],
+          },
+          diagnostics: [],
+          rulesBasis: "Codex CLI docs, checked 2026-12-16",
+          limitations: [],
+        },
+      ]));
+    },
+    async read(targetId: string): Promise<ConfigDocument> {
+      const file = await find(targetId);
+      const text = file.text ?? "";
+      return clone({
+        targetId,
+        path: file.artifact.path,
+        agent: file.artifact.agent,
+        kind: file.artifact.kind,
+        exists: file.text != null,
+        text,
+        digest: file.text == null ? null : demoDigest(file.text),
+        lineEnding: "lf" as const,
+        bom: false,
+        editability: file.artifact.editability,
+        sharing: file.artifact.sharing,
+        analysis: demoAnalysis(file, text),
+        snapshots: file.history.length,
+      });
+    },
+    async check(targetId: string, text: string, base: string | null): Promise<ConfigSaveCheck> {
+      const file = await find(targetId);
+      const current = file.text == null ? null : demoDigest(file.text);
+      const analysis = demoAnalysis(file, text);
+      const secrets = demoSecrets(file.text ?? "", text);
+      return {
+        analysis,
+        blocked: file.artifact.editability.kind === "readOnly"
+          ? file.artifact.editability.reason
+          : !analysis.syntaxOk ? "the file does not parse; saving it could stop the agent CLI from starting" : null,
+        secrets,
+        sharing: file.artifact.sharing,
+        sharedSecretRisk: secrets.length > 0 && ["tracked", "untracked", "unknown"].includes(file.artifact.sharing),
+        security: demoSecurity(file, file.text ?? "", text),
+        conflict: current !== base,
+        currentDigest: current,
+        unchanged: file.text != null && file.text === text,
+      };
+    },
+    async save(targetId: string, text: string, base: string | null): Promise<ConfigSaveOutcome> {
+      const file = await find(targetId);
+      const current = file.text == null ? null : demoDigest(file.text);
+      if (current !== base) throw conflict(file);
+      record(file, file.text == null ? "create" : "edit");
+      file.text = text;
+      refresh(file);
+      return clone({ digest: demoDigest(text), snapshot: file.history[0].snapshot });
+    },
+    async history(targetId: string): Promise<ConfigSnapshot[]> {
+      return clone((await find(targetId)).history.map((item) => item.snapshot));
+    },
+    async snapshot(targetId: string, snapshotId: string): Promise<ConfigSnapshotText> {
+      const item = (await find(targetId)).history.find((entry) => entry.snapshot.id === snapshotId);
+      if (!item) throw new Error("Not found: snapshot");
+      return { exists: item.text != null, text: item.text };
+    },
+    async restore(targetId: string, snapshotId: string, base: string | null): Promise<string | null> {
+      const file = await find(targetId);
+      const item = file.history.find((entry) => entry.snapshot.id === snapshotId);
+      if (!item) throw new Error("Not found: snapshot");
+      if ((file.text == null ? null : demoDigest(file.text)) !== base) throw conflict(file);
+      record(file, "restore");
+      file.text = item.text;
+      refresh(file);
+      return file.text == null ? null : demoDigest(file.text);
+    },
+    purge(targetId: string | null): Promise<number> {
+      let count = 0;
+      for (const file of all()) {
+        if (targetId == null || file.artifact.targetId === targetId) {
+          count += file.history.length;
+          file.history = [];
+        }
+      }
+      return Promise.resolve(count);
+    },
+    templates(): Promise<ConfigTemplate[]> {
+      return Promise.resolve([
+        { id: "claude-project-instructions", agent: "claude-code" as const, kind: "instructions" as const, scope: "project" as const, label: "Project CLAUDE.md", relativePath: "{project}/CLAUDE.md", needsName: false, body: "# Project\n\n" },
+        { id: "claude-local-instructions", agent: "claude-code" as const, kind: "instructions" as const, scope: "projectLocal" as const, label: "Personal CLAUDE.local.md", relativePath: "{project}/CLAUDE.local.md", needsName: false, body: "# My notes for this project\n\n" },
+        { id: "claude-project-skill", agent: "claude-code" as const, kind: "skill" as const, scope: "project" as const, label: "Project skill", relativePath: "{project}/.claude/skills/{name}/SKILL.md", needsName: true, body: "---\nname: {name}\ndescription: What this skill does and when to use it.\n---\n\n# {name}\n" },
+        { id: "codex-project-agents", agent: "codex" as const, kind: "instructions" as const, scope: "project" as const, label: "Project AGENTS.md", relativePath: "{project}/AGENTS.md", needsName: false, body: "# Agents\n\n" },
+      ]);
+    },
+    async newFile(templateId: string, folder: string | null, name: string | null): Promise<NewConfigTarget> {
+      const template = (await this.templates()).find((item) => item.id === templateId);
+      if (!template) throw new Error(`Not found: template ${templateId}`);
+      if (template.needsName && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name ?? "")) {
+        throw new Error("Not saved: use letters, digits, - and _ only (up to 64 characters)");
+      }
+      if (template.relativePath.startsWith("{project}") && !folder) throw new Error("Not saved: choose a project folder first");
+      const relative = template.relativePath.replace("{project}/", "").replace("{name}", name ?? "");
+      const path = `${folder ?? DEMO_HOME}\\${relative.replace(/\//g, "\\")}`;
+      const existing = all().find((file) => file.artifact.path.toLowerCase() === path.toLowerCase() && file.artifact.agent === template.agent);
+      const body = template.body.replace(/\{name\}/g, name ?? "");
+      if (existing) return clone({ targetId: existing.artifact.targetId, path, exists: existing.text != null, template: { ...template, body } });
+      const created = demoArtifact(`new-${extra.length}`, template.agent, template.kind, template.scope, "markdown", path, relative, "startup", null);
+      extra.push(created);
+      return clone({ targetId: created.artifact.targetId, path, exists: false, template: { ...template, body } });
+    },
+    evidence(_folder: string, targetIds: string[]): Promise<ConfigEvidence[]> {
+      return Promise.resolve(targetIds.map((targetId) => {
+        const file = all().find((item) => item.artifact.targetId === targetId);
+        const lazy = file?.artifact.timing === "lazy" || file?.artifact.kind === "skill";
+        return {
+          targetId,
+          path: file?.artifact.path ?? "",
+          sessionsSeen: lazy ? 3 : 0,
+          sessionsExamined: 7,
+          lastSession: lazy ? demoSessions[0].id : null,
+          lastAgent: lazy ? file!.artifact.agent : null,
+          lastTurn: lazy ? 12 : null,
+          lastSeen: lazy ? ago(5) : null,
+          recordedChars: lazy ? file?.text?.length ?? null : null,
+          fingerprintMatches: lazy && file?.artifact.kind !== "skill" ? true : null,
+          invocations: file?.artifact.kind === "skill" ? 4 : 0,
+        };
+      }));
+    },
+    probe(targetIds: string[]): Promise<ConfigProbe[]> {
+      return Promise.resolve(targetIds.map((targetId) => {
+        const file = all().find((item) => item.artifact.targetId === targetId);
+        return { targetId, digest: file?.text == null ? null : demoDigest(file.text), error: file ? null : "not listed" };
+      }));
+    },
+    cliVersions(): Promise<CliVersion[]> {
+      return Promise.resolve([
+        { agent: "claude-code" as const, program: "claude", path: `${DEMO_HOME}\\.local\\bin\\claude.exe`, version: "2.1.3 (Claude Code)", error: null },
+        { agent: "codex" as const, program: "codex", path: null, version: null, error: "codex was not found on PATH" },
+      ]);
+    },
+    /** Change a file as if another program had, for exercising conflicts. */
+    touch(targetId: string, text: string) {
+      const file = all().find((item) => item.artifact.targetId === targetId);
+      if (file) { file.text = text; refresh(file); }
+    },
+    reset() {
+      project = DEMO_PROJECT;
+      files = demoConfigFiles(project);
+      extra.length = 0;
+    },
+  };
+}
+
+export const demoConfig = demoConfigStore();

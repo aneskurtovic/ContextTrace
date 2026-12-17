@@ -118,6 +118,7 @@ export interface SessionRank {
   agent: Agent;
   title: string | null;
   project: string | null;
+  lastActivity: string | null;
   turns: number;
   peakPromptTokens: number | null;
   outputTokens: number;
@@ -1017,4 +1018,315 @@ export interface ExportOutcome {
   records: number;
   redaction: ExportRedaction;
   redactions: number;
+}
+
+/* ---------------------------------------------------------------------------
+ * Config: Claude Code and Codex configuration files.
+ *
+ * Mirrors `ct_domain::config` and the desktop's `commands::config`. Every file
+ * the view can act on carries an opaque `targetId` registered by discovery;
+ * paths are for display only and are never sent back to the backend.
+ * ------------------------------------------------------------------------- */
+
+export type ConfigArtifactKind =
+  | "instructions" | "rule" | "autoMemory" | "agentMemory" | "skill" | "skillResource"
+  | "subagent" | "command" | "outputStyle" | "settings" | "mcpConfig" | "agentConfig"
+  | "execRules" | "hooks" | "appState" | "managedPolicy";
+
+export type ConfigFileFormat = "markdown" | "json" | "toml" | "starlark" | "text";
+
+/** Broadest to most specific, the order instruction text is concatenated in. */
+export type ConfigScope =
+  | "managed" | "system" | "plugin" | "user" | "ancestor" | "project" | "projectLocal" | "subdirectory";
+
+export type ConfigSharing = "tracked" | "ignored" | "untracked" | "personal" | "noRepository" | "unknown";
+
+export type ConfigPresence =
+  | { kind: "file"; bytes: number; modified: number | null }
+  | { kind: "missing" }
+  | { kind: "link"; target: string | null }
+  | { kind: "notRegular" }
+  | { kind: "unreadable"; reason: string };
+
+export type ConfigLoadTiming =
+  | "startup" | "startupMetadata" | "pathScoped" | "lazy" | "onDemand" | "settings" | "notLoaded";
+
+export type ConfigEditability =
+  | { kind: "editable" }
+  | { kind: "creatable" }
+  | { kind: "readOnly"; reason: string };
+
+export interface ConfigArtifact {
+  targetId: string;
+  agent: Agent;
+  kind: ConfigArtifactKind;
+  scope: ConfigScope;
+  format: ConfigFileFormat;
+  path: string;
+  label: string;
+  name: string | null;
+  presence: ConfigPresence;
+  timing: ConfigLoadTiming;
+  sharing: ConfigSharing;
+  editability: ConfigEditability;
+  chars: number | null;
+  lines: number | null;
+  /** An estimate from the file on disk, never an observation. */
+  estimatedTokens: number | null;
+  /** A location the agent would read, listed so it can be created. */
+  placeholder: boolean;
+}
+
+export interface ConfigRoot {
+  agent: Agent;
+  key: string;
+  path: string;
+}
+
+export interface ConfigInventory {
+  project: string | null;
+  repositoryRoot: string | null;
+  artifacts: ConfigArtifact[];
+  roots: ConfigRoot[];
+  rulesBasis: string[];
+  historyRoot: string;
+  /** Where writes go and what is never written, shown beside every save. */
+  disclosure: string[];
+}
+
+export type ConfigLoadStatus =
+  | { kind: "loaded" }
+  | { kind: "truncated"; keptBytes: number }
+  | { kind: "dropped"; reason: string }
+  | { kind: "shadowed"; by: string }
+  | { kind: "ignored"; reason: string };
+
+export type ConfigImportStatus = "loaded" | "missing" | "tooDeep" | "cycle" | "needsApproval" | "refused";
+
+export interface ConfigImportEdge {
+  written: string;
+  resolved: string | null;
+  line: number;
+  status: ConfigImportStatus;
+}
+
+export interface ConfigStackEntry {
+  targetId: string;
+  path: string;
+  label: string;
+  kind: ConfigArtifactKind;
+  scope: ConfigScope;
+  timing: ConfigLoadTiming;
+  status: ConfigLoadStatus;
+  countedBytes: number;
+  estimatedTokens: number;
+  /** Nesting below the entry that imported it; 0 for top-level files. */
+  depth: number;
+  imports: ConfigImportEdge[];
+}
+
+export interface ConfigBudget {
+  label: string;
+  used: number;
+  limit: number | null;
+  unit: "bytes" | "lines" | "tokens";
+  detail: string;
+}
+
+export type ConfigSeverity = "info" | "warning" | "error";
+
+export interface ConfigDiagnostic {
+  code: string;
+  severity: ConfigSeverity;
+  agent: Agent | null;
+  path: string | null;
+  line: number | null;
+  message: string;
+}
+
+export interface ConfigSettingValue {
+  key: string;
+  value: string;
+  source: string;
+  scope: ConfigScope;
+  locked: boolean;
+  overridden: boolean;
+}
+
+export interface ConfigPermissionRule {
+  list: "allow" | "ask" | "deny";
+  rule: string;
+  source: string;
+  scope: ConfigScope;
+}
+
+export interface ConfigHookEntry {
+  event: string;
+  matcher: string | null;
+  handler: string;
+  target: string;
+  source: string;
+  scope: ConfigScope;
+}
+
+export interface ConfigMcpServer {
+  agent: Agent;
+  name: string;
+  transport: string;
+  target: string;
+  enabled: boolean;
+  source: string;
+  scope: ConfigScope;
+  envKeys: string[];
+  overridden: boolean;
+}
+
+export interface ConfigEffectiveSettings {
+  values: ConfigSettingValue[];
+  permissions: ConfigPermissionRule[];
+  hooks: ConfigHookEntry[];
+  mcpServers: ConfigMcpServer[];
+}
+
+/** What one agent would load when started in one folder. */
+export interface ResolvedConfig {
+  agent: Agent;
+  folder: string;
+  projectRoot: string | null;
+  stack: ConfigStackEntry[];
+  budgets: ConfigBudget[];
+  settings: ConfigEffectiveSettings;
+  diagnostics: ConfigDiagnostic[];
+  rulesBasis: string;
+  limitations: string[];
+}
+
+export interface ConfigFrontmatterField {
+  key: string;
+  value: string;
+  known: boolean;
+}
+
+export interface ConfigFileAnalysis {
+  syntaxOk: boolean;
+  frontmatter: ConfigFrontmatterField[] | null;
+  diagnostics: ConfigDiagnostic[];
+  imports: ConfigImportEdge[];
+  loadedChars: number;
+}
+
+export interface ConfigDocument {
+  targetId: string;
+  path: string;
+  agent: Agent;
+  kind: ConfigArtifactKind;
+  exists: boolean;
+  /** Without a byte-order mark, line endings as `\n`. */
+  text: string;
+  /** Digest of the bytes on disk: the base for conflict detection. */
+  digest: string | null;
+  lineEnding: "lf" | "crlf";
+  bom: boolean;
+  editability: ConfigEditability;
+  sharing: ConfigSharing;
+  analysis: ConfigFileAnalysis;
+  snapshots: number;
+}
+
+/** A credential-shaped value on an added line. Never carries the value. */
+export interface ConfigSecretWarning {
+  kind: string;
+  line: number;
+}
+
+export interface ConfigSecurityChange {
+  area: string;
+  description: string;
+}
+
+export interface ConfigSaveCheck {
+  analysis: ConfigFileAnalysis;
+  /** Why saving is refused. Only syntax errors and policy refusals block. */
+  blocked: string | null;
+  secrets: ConfigSecretWarning[];
+  sharing: ConfigSharing;
+  sharedSecretRisk: boolean;
+  security: ConfigSecurityChange[];
+  conflict: boolean;
+  currentDigest: string | null;
+  unchanged: boolean;
+}
+
+export interface ConfigSnapshot {
+  id: string;
+  path: string;
+  createdAt: string;
+  /** `null` when the file did not exist before the change. */
+  digest: string | null;
+  bytes: number | null;
+  reason: string;
+}
+
+export interface ConfigSaveOutcome {
+  digest: string;
+  snapshot: ConfigSnapshot;
+}
+
+export interface ConfigSnapshotText {
+  exists: boolean;
+  text: string | null;
+}
+
+export interface ConfigTemplate {
+  id: string;
+  agent: Agent;
+  kind: ConfigArtifactKind;
+  scope: ConfigScope;
+  label: string;
+  relativePath: string;
+  needsName: boolean;
+  body: string;
+}
+
+export interface NewConfigTarget {
+  targetId: string;
+  path: string;
+  /** A file is already there: open it instead of the template. */
+  exists: boolean;
+  template: ConfigTemplate;
+}
+
+export interface ConfigProbe {
+  targetId: string;
+  digest: string | null;
+  error: string | null;
+}
+
+export interface ConfigEvidence {
+  targetId: string;
+  path: string;
+  sessionsSeen: number;
+  sessionsExamined: number;
+  lastSession: string | null;
+  lastAgent: Agent | null;
+  lastTurn: number | null;
+  lastSeen: string | null;
+  recordedChars: number | null;
+  fingerprintMatches: boolean | null;
+  invocations: number;
+}
+
+export interface CliVersion {
+  agent: Agent;
+  program: string;
+  path: string | null;
+  version: string | null;
+  error: string | null;
+}
+
+/** A rejected config command. `conflict` carries the digest now on disk. */
+export interface ConfigFailure {
+  kind: "conflict" | "blocked" | "refused" | "notFound" | "io";
+  message: string;
+  currentDigest: string | null;
 }
