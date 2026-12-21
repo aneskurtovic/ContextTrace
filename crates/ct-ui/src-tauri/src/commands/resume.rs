@@ -235,7 +235,7 @@ fn prepare(
     ))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn prepare_resume(
     state: tauri::State<'_, AppState>,
     agent: String,

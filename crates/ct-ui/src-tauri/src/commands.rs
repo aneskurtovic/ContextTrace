@@ -156,6 +156,10 @@ pub struct AppState {
             std::time::Instant,
         )>,
     >,
+    /// Held for the length of a corpus sweep, so a second request that
+    /// arrives mid-sweep waits for that answer instead of reading every
+    /// session again beside it.
+    corpus_sweep: Mutex<()>,
 }
 
 struct CachedSession {
@@ -211,6 +215,7 @@ impl AppState {
             sessions: Mutex::new(BoundedCache::new(SESSION_CACHE_CAPACITY)),
             lifecycles: Mutex::new(BoundedCache::new(LIFECYCLE_CACHE_CAPACITY)),
             corpus: Mutex::new(None),
+            corpus_sweep: Mutex::new(()),
         }
     }
 
@@ -937,6 +942,23 @@ impl AppState {
                     Some((fingerprint, report, std::time::Instant::now()));
                 return Ok(summary);
             }
+        }
+
+        let requested = std::time::Instant::now();
+        let _sweeping = self
+            .corpus_sweep
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A sweep that finished while this one waited already answers it.
+        let fingerprint = self.corpus_fingerprint();
+        if let Some((_, report, _)) = self
+            .corpus
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .filter(|(seen, _, when)| *seen == fingerprint && *when >= requested)
+        {
+            return Ok(CorpusSummary::from_cached(report, false));
         }
 
         let report = self.app.sweep_corpus(|done, total| {
@@ -3078,7 +3100,7 @@ impl From<TemporalGhost> for TemporalGhostSummary {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_startup(state: tauri::State<'_, AppState>) -> StartupSummary {
     state.startup()
 }
@@ -3090,7 +3112,7 @@ pub fn get_startup(state: tauri::State<'_, AppState>) -> StartupSummary {
 /// `invoke` call sends on the wire, not an internal grouping this file is
 /// free to tidy away behind a struct.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_sessions(
     agent: Option<String>,
     query: Option<String>,
@@ -3113,7 +3135,7 @@ pub fn search_sessions(
 }
 
 /// The projects a session listing can be narrowed to, with their counts.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_projects(
     agent: Option<String>,
     query: Option<String>,
@@ -3123,7 +3145,7 @@ pub fn list_projects(
     state.list_projects(agent, query, include_subagents)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_memory(
     agent: Option<String>,
     query: String,
@@ -3133,7 +3155,7 @@ pub fn search_memory(
     state.search_memory(agent, query, limit)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn inspect_session(
     id: String,
     agent: String,
@@ -3142,7 +3164,7 @@ pub fn inspect_session(
     state.inspect_session(parse_agent(&agent)?, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_context(
     id: String,
     agent: String,
@@ -3236,10 +3258,11 @@ fn write_corpus_cache(
 
 /// Summarise every local session at once.
 ///
-/// Runs on the command's own thread, which Tauri dispatches off the UI thread,
-/// and emits progress as it goes -- a sweep measured at 3.2 seconds over 134
+/// Marked `async` so Tauri runs it off the UI thread: a plain command runs on
+/// the main thread and freezes the window for the whole sweep. It emits
+/// progress as it goes -- a sweep measured at 3.2 seconds over 134
 /// local sessions is long enough that a silent wait reads as a hang.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_corpus(
     refresh: Option<bool>,
     app: AppHandle,
@@ -3249,12 +3272,12 @@ pub fn get_corpus(
 }
 
 /// The remembered sweep, for painting the dashboard before a real one runs.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_corpus_cached(state: tauri::State<'_, AppState>) -> Option<CorpusSummary> {
     state.corpus_remembered()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_transcript(
     id: String,
     agent: String,
@@ -3265,7 +3288,7 @@ pub fn get_transcript(
     state.transcript(parse_agent(&agent)?, &id, offset, limit)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_transcript_entry(
     id: String,
     agent: String,
@@ -3275,7 +3298,7 @@ pub fn get_transcript_entry(
     state.transcript_entry(parse_agent(&agent)?, &id, index)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn run_doctor(
     id: String,
     agent: String,
@@ -3285,7 +3308,7 @@ pub fn run_doctor(
     state.doctor(parse_agent(&agent)?, &id, turn)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_lifecycle(
     id: String,
     agent: String,
@@ -3295,7 +3318,7 @@ pub fn get_lifecycle(
     state.lifecycle(parse_agent(&agent)?, &id, &item)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_compaction_diff(
     id: String,
     agent: String,
@@ -3305,7 +3328,7 @@ pub fn get_compaction_diff(
     state.compaction_diff(parse_agent(&agent)?, &id, line_no)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_turn_diff(
     left_id: String,
     left_agent: String,
@@ -3325,7 +3348,7 @@ pub fn get_turn_diff(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_instruction_files(
     id: String,
     agent: String,
@@ -3334,7 +3357,7 @@ pub fn get_instruction_files(
     state.instruction_files(parse_agent(&agent)?, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_cost(
     id: String,
     agent: String,
@@ -3350,7 +3373,7 @@ pub fn get_cost(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_temporal_ghost(
     id: String,
     agent: String,
@@ -3361,7 +3384,7 @@ pub fn get_temporal_ghost(
     state.temporal_ghost(parse_agent(&agent)?, &id, left_turn, right_turn)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_residual(
     id: String,
     agent: String,
@@ -3370,12 +3393,12 @@ pub fn get_residual(
     state.residual(parse_agent(&agent)?, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn archived_sessions(state: tauri::State<'_, AppState>) -> Result<ArchiveHolding, String> {
     state.archived_sessions()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn archive_session(
     id: String,
     agent: String,
@@ -3385,7 +3408,7 @@ pub fn archive_session(
     state.archive_session(parse_agent(&agent)?, &id, raw)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn verify_archived(
     id: String,
     agent: String,
@@ -3394,7 +3417,7 @@ pub fn verify_archived(
     state.verify_archived(parse_agent(&agent)?, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_session(
     id: String,
     agent: String,
