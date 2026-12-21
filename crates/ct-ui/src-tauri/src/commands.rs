@@ -149,17 +149,17 @@ pub struct AppState {
     /// a sweep of it takes seconds. Re-running that every time the view is
     /// opened is the difference between a summary people check and one they
     /// avoid.
-    corpus: Mutex<
-        Option<(
-            Vec<ct_domain::SessionFingerprint>,
-            ct_application::CorpusReport,
-            std::time::Instant,
-        )>,
-    >,
+    corpus: Mutex<Option<RememberedCorpus>>,
     /// Held for the length of a corpus sweep, so a second request that
     /// arrives mid-sweep waits for that answer instead of reading every
     /// session again beside it.
     corpus_sweep: Mutex<()>,
+}
+
+/// The last sweep's report and what each session contributed to it.
+struct RememberedCorpus {
+    report: ct_application::CorpusReport,
+    sessions: Vec<ct_application::MeasuredSession>,
 }
 
 struct CachedSession {
@@ -905,116 +905,65 @@ impl AppState {
         Ok(CompactionDiffSummary::from(diff))
     }
 
-    /// Summarise the whole local corpus, reusing the last sweep when nothing
-    /// on disk has changed.
+    /// Summarise the whole local corpus, parsing only the sessions that changed.
     ///
-    /// The cache is keyed by a fingerprint of every discovered session --
-    /// path, size and last activity -- rather than by a timestamp. Discovery
-    /// is the cheap half of the sweep (a `stat` and a short read per file), so
-    /// re-running it to decide whether the expensive half is still valid costs
-    /// a fraction of what it saves, and it notices a session that changed
-    /// without growing.
+    /// Every session's contribution is kept beside its log's path, size and
+    /// last activity, in memory and on disk. A sweep reuses each contribution
+    /// whose log is unchanged and whose prices are final, so a launch after an
+    /// agent appended to one session parses that one session rather than the
+    /// whole corpus. `refresh` parses everything again.
     fn corpus(&self, refresh: bool, app: &AppHandle) -> Result<CorpusSummary, String> {
-        let fingerprint = self.corpus_fingerprint();
-        if !refresh {
-            if let Some(cached) = self
-                .corpus
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .as_ref()
-                .filter(|(seen, report, when)| {
-                    *seen == fingerprint
-                        && when.elapsed().as_secs()
-                            < if report.unpriced_turns > 0 { 60 } else { 3600 }
-                })
-            {
-                return Ok(CorpusSummary::from_cached(&cached.1, true));
-            }
-            // An in-memory cache dies with the process, so without this every
-            // launch pays for the dashboard again -- and the dashboard is what
-            // the app now opens on.
-            if let Some(report) = read_corpus_cache(&fingerprint) {
-                let summary = CorpusSummary::from_cached(&report, true);
-                *self
-                    .corpus
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                    Some((fingerprint, report, std::time::Instant::now()));
-                return Ok(summary);
-            }
-        }
-
-        let requested = std::time::Instant::now();
+        // One sweep at a time: a request that arrives mid-sweep waits, then
+        // reuses everything that sweep measured.
         let _sweeping = self
             .corpus_sweep
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // A sweep that finished while this one waited already answers it.
-        let fingerprint = self.corpus_fingerprint();
-        if let Some((_, report, _)) = self
-            .corpus
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .filter(|(seen, _, when)| *seen == fingerprint && *when >= requested)
-        {
-            return Ok(CorpusSummary::from_cached(report, false));
-        }
+        let previous = if refresh {
+            Vec::new()
+        } else {
+            let remembered = self
+                .corpus
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+                .map(|corpus| corpus.sessions.clone());
+            // An in-memory copy dies with the process, so without the file
+            // every launch would parse the whole corpus again.
+            remembered.or_else(read_corpus_sessions).unwrap_or_default()
+        };
 
-        let report = self.app.sweep_corpus(|done, total| {
+        let (report, sessions) = self.app.sweep_corpus_reusing(&previous, |done, total| {
             let _ = app.emit(
                 "contexttrace://corpus-progress",
                 CorpusProgress { done, total },
             );
         });
         let summary = CorpusSummary::from_cached(&report, false);
-        write_corpus_cache(&fingerprint, &report);
+        write_corpus_cache(&report, &sessions);
         *self
             .corpus
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some((fingerprint, report, std::time::Instant::now()));
+            Some(RememberedCorpus { report, sessions });
         Ok(summary)
     }
 
     /// The last sweep as it stands, without asking whether it still holds.
     ///
-    /// A fingerprint is all-or-nothing: one session that grew by a line
-    /// invalidates the whole report, and on a machine running agents that is
-    /// most launches. So the dashboard paints these numbers first and lets a
-    /// real sweep reconcile behind them. It is offered as last time's answer
-    /// -- `cached` is true -- and never as a claim about now.
+    /// The dashboard paints these numbers first and lets a real sweep
+    /// reconcile behind them. It is offered as last time's answer -- `cached`
+    /// is true -- and never as a claim about now.
     fn corpus_remembered(&self) -> Option<CorpusSummary> {
-        if let Some((_, report, _)) = self
+        if let Some(corpus) = self
             .corpus
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
         {
-            return Some(CorpusSummary::from_cached(report, true));
+            return Some(CorpusSummary::from_cached(&corpus.report, true));
         }
         read_corpus_cache_file().map(|cached| CorpusSummary::from_cached(&cached.report, true))
-    }
-
-    /// What the corpus looked like when a sweep ran.
-    fn corpus_fingerprint(&self) -> Vec<ct_domain::SessionFingerprint> {
-        let mut fingerprints: Vec<_> = self
-            .app
-            .list_sessions(&SessionFilter {
-                agent: None,
-                project: None,
-                since: None,
-                limit: None,
-            })
-            .into_iter()
-            .map(|descriptor| ct_domain::SessionFingerprint {
-                path: descriptor.path,
-                size_bytes: descriptor.size_bytes,
-                last_activity: descriptor.last_activity,
-            })
-            .collect();
-        fingerprints.sort_by(|left, right| left.path.cmp(&right.path));
-        fingerprints
     }
 
     /// One window of the session's conversation.
@@ -3174,8 +3123,11 @@ pub fn get_context(
     state.context(parse_agent(&agent)?, &id, turn)
 }
 
-// Older sweeps can still paint the dashboard while a fresh sweep adds dates.
-const CORPUS_CACHE_VERSION: u32 = 1;
+/// The build whose parser and pricing measured the stored contributions.
+///
+/// Another build may parse the same log differently, so its contributions
+/// are measured again; its report can still paint the dashboard meanwhile.
+const CORPUS_CACHE_BUILD: &str = concat!("2-", env!("CARGO_PKG_VERSION"));
 
 /// The remembered sweep, as it sits on disk.
 ///
@@ -3183,23 +3135,24 @@ const CORPUS_CACHE_VERSION: u32 = 1;
 /// does not have to clone a report describing hundreds of sessions.
 #[derive(Serialize)]
 struct CorpusCacheRef<'a> {
-    version: u32,
-    fingerprint: &'a [ct_domain::SessionFingerprint],
+    build: &'a str,
     report: &'a ct_application::CorpusReport,
+    sessions: &'a [ct_application::MeasuredSession],
 }
 
 #[derive(Deserialize)]
 struct CorpusCache {
     #[serde(default)]
-    version: u32,
-    fingerprint: Vec<ct_domain::SessionFingerprint>,
+    build: String,
     report: ct_application::CorpusReport,
+    #[serde(default)]
+    sessions: Vec<ct_application::MeasuredSession>,
 }
 
-/// Read back the last sweep, but only if it described exactly this corpus.
+/// Read back the last sweep.
 ///
-/// Every failure returns `None` and costs a sweep: no file yet, a cache left
-/// by an older build whose report shape has since changed, a partial write.
+/// Every failure returns `None` and costs a full sweep: no file yet, a cache
+/// left by an older build whose shape has since changed, a partial write.
 /// None of those deserve an error, because the sweep is always available as
 /// the answer -- this is a cache, and a cache that can fail loudly is worse
 /// than no cache.
@@ -3208,25 +3161,11 @@ fn read_corpus_cache_file() -> Option<CorpusCache> {
     serde_json::from_slice(&raw).ok()
 }
 
-/// The remembered sweep, but only if it still describes this corpus.
-fn read_corpus_cache(
-    fingerprint: &[ct_domain::SessionFingerprint],
-) -> Option<ct_application::CorpusReport> {
-    let cached = read_corpus_cache_file()?;
-    let age = fs::metadata(ct_runtime::corpus_cache_path())
-        .ok()?
-        .modified()
-        .ok()?
-        .elapsed()
-        .ok()?
-        .as_secs();
-    let ttl = if cached.report.unpriced_turns > 0 {
-        60
-    } else {
-        3600
-    };
-    (cached.version == CORPUS_CACHE_VERSION && cached.fingerprint == fingerprint && age < ttl)
-        .then_some(cached.report)
+/// The stored per-session contributions, if this build measured them.
+fn read_corpus_sessions() -> Option<Vec<ct_application::MeasuredSession>> {
+    read_corpus_cache_file()
+        .filter(|cached| cached.build == CORPUS_CACHE_BUILD)
+        .map(|cached| cached.sessions)
 }
 
 /// Remember this sweep for the next launch. Best effort, by design.
@@ -3235,8 +3174,8 @@ fn read_corpus_cache(
 /// leaves the previous cache intact rather than a truncated one that would
 /// then be parsed and trusted.
 fn write_corpus_cache(
-    fingerprint: &[ct_domain::SessionFingerprint],
     report: &ct_application::CorpusReport,
+    sessions: &[ct_application::MeasuredSession],
 ) {
     let path = ct_runtime::corpus_cache_path();
     let Some(dir) = path.parent() else { return };
@@ -3244,9 +3183,9 @@ fn write_corpus_cache(
         return;
     }
     let Ok(body) = serde_json::to_vec(&CorpusCacheRef {
-        version: CORPUS_CACHE_VERSION,
-        fingerprint,
+        build: CORPUS_CACHE_BUILD,
         report,
+        sessions,
     }) else {
         return;
     };

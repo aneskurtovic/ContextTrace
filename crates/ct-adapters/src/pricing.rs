@@ -5,7 +5,7 @@
 //! recorded a price, not a vendor's contractual effective date.
 
 use chrono::{DateTime, Utc};
-use ct_domain::pricing::{ModelRate, PriceQuote, PricingProvider};
+use ct_domain::pricing::{ModelRate, PriceQuote, PricingProvider, QuoteError};
 use ct_domain::TokenUsage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -139,7 +139,7 @@ impl LiteLlmPricing {
             .get(&key)
             .cloned()
             .or_else(|| read_json::<Index>(&path).filter(valid_index));
-        let end = at.map(|at| at.date_naive().and_hms_opt(23, 59, 59).unwrap().and_utc());
+        let end = at.map(day_end);
         let fresh = saved.as_ref().is_some_and(|index| {
             index.fetched_at <= now
                 && (end.is_some_and(|end| index.fetched_at > end)
@@ -214,21 +214,30 @@ impl PricingProvider for LiteLlmPricing {
         model: &str,
         at: Option<DateTime<Utc>>,
         usage: TokenUsage,
-    ) -> Result<PriceQuote, String> {
+    ) -> Result<PriceQuote, QuoteError> {
         let now: DateTime<Utc> = SystemTime::now().into();
         let mut cache = self
             .cache
             .lock()
-            .map_err(|_| "pricing cache lock is unavailable")?;
-        let (index, stale) = self.index(&mut cache, at, now)?;
+            .map_err(|_| QuoteError::provisional("pricing cache lock is unavailable"))?;
+        let (index, stale) = self
+            .index(&mut cache, at, now)
+            .map_err(QuoteError::provisional)?;
+        // Only a list fetched after the request's day ended is complete for it.
+        let settled = !stale && at.is_some_and(|at| index.fetched_at > day_end(at));
+        let refuse = |reason: String| QuoteError { reason, settled };
         let revision = index
             .revisions
             .iter()
             .filter(|revision| revision.recorded_at <= at.unwrap_or(now))
             .max_by_key(|revision| revision.recorded_at)
-            .ok_or("no upstream pricing revision was recorded before this request")?;
-        let value = self.snapshot(&mut cache, revision)?;
-        let rate = resolve_rate(&value, model, usage)?;
+            .ok_or_else(|| {
+                refuse("no upstream pricing revision was recorded before this request".into())
+            })?;
+        let value = self
+            .snapshot(&mut cache, revision)
+            .map_err(QuoteError::provisional)?;
+        let rate = resolve_rate(&value, model, usage).map_err(refuse)?;
         let mut warning = if at.is_some() {
             "Historical list-price estimate using the LiteLLM revision recorded at or before each request. Git dates are observation dates, not guaranteed vendor effective dates."
         } else {
@@ -246,8 +255,14 @@ impl PricingProvider for LiteLlmPricing {
             version: format!("LiteLLM {} ({})", &revision.sha[..12], revision.recorded_at),
             source: format!("{RAW}/{}/{FILE}", revision.sha),
             warning,
+            settled,
         })
     }
+}
+
+/// The last second of a request's UTC day, the span one history page covers.
+fn day_end(at: DateTime<Utc>) -> DateTime<Utc> {
+    at.date_naive().and_hms_opt(23, 59, 59).unwrap().and_utc()
 }
 
 fn valid_sha(sha: &str) -> bool {
@@ -348,6 +363,15 @@ fn write_json(path: &Path, value: &impl Serialize) {
     let _ = fs::remove_file(temp);
 }
 
+/// Whether a threshold segment such as `12hr_above_272k` names a cache
+/// retention duration rather than a context size.
+fn is_cache_duration_variant(size: &str) -> bool {
+    size.split_once("_above_").is_some_and(|(duration, _)| {
+        let unit = duration.trim_start_matches(|c: char| c.is_ascii_digit());
+        unit.len() < duration.len() && matches!(unit, "hr" | "h" | "min" | "m" | "d")
+    })
+}
+
 fn resolve_rate(catalog: &Value, name: &str, usage: TokenUsage) -> Result<ModelRate, String> {
     // Exact IDs only. In particular, gpt-4.1-mini must never inherit gpt-4.1.
     // Provider-qualified IDs retain their provider; no suffix/provider guessing.
@@ -376,6 +400,12 @@ fn resolve_rate(catalog: &Value, name: &str, usage: TokenUsage) -> Result<ModelR
                     .strip_prefix(&format!("{field}_above_"))
                     .and_then(|s| s.strip_suffix("_tokens"))
                 {
+                    // `…_above_1hr_above_200k_tokens` prices a longer cache
+                    // retention at that context size. Cache writes use the
+                    // catalog's default duration, so these are not tiers here.
+                    if is_cache_duration_variant(size) {
+                        continue;
+                    }
                     let parsed = size
                         .strip_suffix('k')
                         .and_then(|s| s.parse::<u64>().ok())
@@ -501,6 +531,48 @@ mod tests {
     }
 
     #[test]
+    fn cache_duration_variants_are_not_context_tiers() {
+        // Key shapes from the LiteLLM entries for gpt-6.2-sol and
+        // claude-haiku-5-5, which left every turn of those models unpriced.
+        let catalog = json!({"tiered": {
+            "input_cost_per_token": 0.000002, "output_cost_per_token": 0.00001,
+            "cache_read_input_token_cost": 0.0000001,
+            "cache_creation_input_token_cost": 0.0000025,
+            "cache_creation_input_token_cost_above_12hr": 0.000005,
+            "cache_creation_input_token_cost_above_1hr_above_100k_tokens": 0.000001,
+            "cache_creation_input_token_cost_above_12hr_above_272k_tokens": 0.00001,
+            "cache_creation_input_token_cost_above_272k_tokens": 0.000005,
+            "cache_creation_input_token_cost_above_272k_tokens_priority": 0.00001,
+            "input_cost_per_token_above_272k_tokens": 0.000004,
+            "output_cost_per_token_above_272k_tokens": 0.000015},
+            "unknown": {"input_cost_per_token": 0.000002, "output_cost_per_token": 0.00001,
+            "input_cost_per_token_above_ten_tokens": 0.000004}});
+        let usage = |input| TokenUsage {
+            input: Some(input),
+            output: Some(10),
+            cache_read: Some(10),
+            cache_creation: Some(10),
+            ..Default::default()
+        };
+        let base = resolve_rate(&catalog, "tiered", usage(1000)).unwrap();
+        assert_eq!(base.input_per_million, 2_000_000);
+        assert_eq!(base.cache_write_per_million, 2_500_000);
+        let large = resolve_rate(&catalog, "tiered", usage(300_000)).unwrap();
+        assert_eq!(large.input_per_million, 4_000_000);
+        assert_eq!(large.output_per_million, 15_000_000);
+        assert_eq!(large.cache_write_per_million, 5_000_000);
+        // A threshold this parser cannot read still refuses to guess.
+        assert_eq!(
+            resolve_rate(&catalog, "unknown", usage(1000)).unwrap_err(),
+            "unsupported context pricing threshold"
+        );
+        assert!(is_cache_duration_variant("12hr_above_272k"));
+        assert!(is_cache_duration_variant("1hr_above_100k"));
+        assert!(!is_cache_duration_variant("272k"));
+        assert!(!is_cache_duration_variant("hr_above_272k"));
+    }
+
+    #[test]
     fn absent_or_invalid_prices_are_not_free_usage() {
         for invalid in [json!(-1), json!("0.01"), Value::Null] {
             let catalog = json!({"test": {"input_cost_per_token": invalid}});
@@ -590,6 +662,8 @@ mod tests {
             )
             .unwrap();
         assert!(early.source.contains(&older));
+        // The day's history was fetched after that day ended, so it is final.
+        assert!(early.settled);
         let late = provider
             .quote(
                 "test",
@@ -615,14 +689,41 @@ mod tests {
                 .unwrap(),
             early
         );
-        assert!(offline
+        let missing = offline
             .quote(
                 "new-model",
                 Some(date("2020-01-02T11:00:00Z")),
-                TokenUsage::default()
+                TokenUsage::default(),
             )
-            .is_err());
+            .unwrap_err();
+        assert!(
+            missing.settled,
+            "a final revision will never gain the model"
+        );
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn network_failures_are_provisional() {
+        let directory =
+            std::env::temp_dir().join(format!("ct-pricing-network-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let provider = LiteLlmPricing {
+            directory: directory.clone(),
+            cache: Mutex::default(),
+            http: Box::new(FakeHttp {
+                responses: Mutex::new(vec![("until=".into(), Err("offline".into()))]),
+            }),
+        };
+        let error = provider
+            .quote(
+                "test",
+                Some(date("2020-01-02T11:00:00Z")),
+                TokenUsage::default(),
+            )
+            .unwrap_err();
+        assert!(!error.settled, "a later request could succeed");
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -652,11 +753,9 @@ mod tests {
                 responses: Mutex::new(vec![("per_page=1".into(), Err("offline".into()))]),
             }),
         };
-        assert!(provider
-            .quote("test", None, TokenUsage::default())
-            .unwrap()
-            .warning
-            .contains("stale"));
+        let stale = provider.quote("test", None, TokenUsage::default()).unwrap();
+        assert!(stale.warning.contains("stale"));
+        assert!(!stale.settled, "current and stale prices can still change");
         assert!(provider
             .quote("test", None, TokenUsage::default())
             .unwrap()

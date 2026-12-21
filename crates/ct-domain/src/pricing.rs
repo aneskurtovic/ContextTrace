@@ -19,6 +19,49 @@ pub struct PriceQuote {
     pub version: String,
     pub source: String,
     pub warning: String,
+    /// Whether this price is final: it came from a revision list fetched
+    /// after the request's day had ended, so no later lookup can change it.
+    #[serde(skip)]
+    pub settled: bool,
+}
+
+/// Why a request could not be priced, and whether that can change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuoteError {
+    pub reason: String,
+    /// True when asking again cannot price the request: the model is absent
+    /// from a final revision, for example. False for network failures, stale
+    /// or still-changing revision lists, and requests without a timestamp.
+    #[serde(skip)]
+    pub settled: bool,
+}
+
+impl QuoteError {
+    pub fn settled(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            settled: true,
+        }
+    }
+
+    pub fn provisional(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            settled: false,
+        }
+    }
+}
+
+impl std::fmt::Display for QuoteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl From<QuoteError> for String {
+    fn from(error: QuoteError) -> Self {
+        error.reason
+    }
 }
 
 pub trait PricingProvider: Send + Sync {
@@ -29,7 +72,7 @@ pub trait PricingProvider: Send + Sync {
         model: &str,
         at: Option<DateTime<Utc>>,
         usage: TokenUsage,
-    ) -> Result<PriceQuote, String>;
+    ) -> Result<PriceQuote, QuoteError>;
 }
 
 /// Application tests and embedders do not implicitly perform network I/O.
@@ -41,7 +84,9 @@ impl PricingProvider for UnavailablePricing {
         _model: &str,
         _at: Option<DateTime<Utc>>,
         _usage: TokenUsage,
-    ) -> Result<PriceQuote, String> {
-        Err("automatic pricing provider is unavailable".into())
+    ) -> Result<PriceQuote, QuoteError> {
+        Err(QuoteError::settled(
+            "automatic pricing provider is unavailable",
+        ))
     }
 }

@@ -4,7 +4,7 @@
 //! unpriced; optional contract overrides remain an advanced CLI facility.
 
 pub use ct_domain::pricing::ModelRate;
-use ct_domain::pricing::{PriceQuote, PricingProvider, UnavailablePricing};
+use ct_domain::pricing::{PriceQuote, PricingProvider, QuoteError, UnavailablePricing};
 use ct_domain::{AgentKind, AgentSession, TokenUsage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -112,6 +112,11 @@ pub struct CostReport {
     pub unpriced: Vec<UnpricedTurn>,
     pub forecast: Option<CostForecast>,
     pub cache_usage: CacheUsageReport,
+    /// Whether every price and refusal above is final for this session's
+    /// log, so a stored copy stays correct until the log itself changes.
+    /// Turns the log cannot support, such as one with no model, are final.
+    #[serde(skip)]
+    pub settled: bool,
 }
 
 /// Recorded token buckets, independent of price availability. These describe
@@ -271,6 +276,7 @@ pub fn project_scenario_with_provider(
     let mut unpriced = Vec::new();
     let mut versions = BTreeSet::new();
     let mut warnings = BTreeSet::new();
+    let mut settled = true;
     for turn in session.turns() {
         let model = scenario.model_override.clone().or_else(|| {
             turn.model
@@ -314,7 +320,7 @@ pub fn project_scenario_with_provider(
         if let Some(cap) = scenario.cap_output_tokens {
             usage.output = Some(usage.output.unwrap_or(0).min(cap));
         }
-        let quote = |at| -> Result<PriceQuote, String> {
+        let quote = |at| -> Result<PriceQuote, QuoteError> {
             if let Some(pricing) = &scenario.pricing {
                 if let Some(rate) = pricing.match_model(model_name) {
                     return Ok(PriceQuote {
@@ -323,6 +329,7 @@ pub fn project_scenario_with_provider(
                         source: pricing.source.clone(),
                         warning: "Explicit contract override; verify against your agreement."
                             .into(),
+                        settled: true,
                     });
                 }
             }
@@ -331,15 +338,17 @@ pub fn project_scenario_with_provider(
         // A session start is not evidence of when a particular request ran.
         let matched = match quote(turn.timestamp) {
             Ok(matched) => matched,
-            Err(reason) => {
+            Err(error) => {
+                settled &= error.settled;
                 unpriced.push(UnpricedTurn {
                     turn: turn.number.get(),
                     model,
-                    reason,
+                    reason: error.reason,
                 });
                 continue;
             }
         };
+        settled &= matched.settled;
         versions.insert(matched.version.clone());
         warnings.insert(matched.warning.clone());
         let priced = usage_cost(usage, matched.rate);
@@ -417,6 +426,7 @@ pub fn project_scenario_with_provider(
         unpriced,
         forecast,
         cache_usage: cache_usage(session),
+        settled,
     }
 }
 
@@ -516,9 +526,9 @@ mod tests {
             model: &str,
             at: Option<chrono::DateTime<chrono::Utc>>,
             _usage: TokenUsage,
-        ) -> Result<PriceQuote, String> {
+        ) -> Result<PriceQuote, QuoteError> {
             if model == "unknown" {
-                return Err("no historical match".into());
+                return Err(QuoteError::settled("no historical match"));
             }
             Ok(PriceQuote {
                 rate: ModelRate {
@@ -535,6 +545,7 @@ mod tests {
                 .into(),
                 source: "test catalog revision".into(),
                 warning: "test list-price estimate".into(),
+                settled: at.is_some(),
             })
         }
     }
@@ -585,6 +596,41 @@ mod tests {
             project_scenario_with_provider(&untimed, &CostScenario::default(), &DatedPrices);
         assert_eq!(report.total.0, 2_000_000);
         assert_eq!(report.turns[0].pricing_version, "current");
+        assert!(!report.settled, "a current price can still change");
+    }
+
+    #[test]
+    fn settled_reports_need_every_price_and_refusal_final() {
+        let settled = |model| {
+            project_scenario_with_provider(
+                &priced_session(model),
+                &CostScenario::default(),
+                &DatedPrices,
+            )
+            .settled
+        };
+        assert!(settled("known"));
+        assert!(settled("unknown"), "an absent model stays absent");
+        assert!(
+            !project_scenario_with_provider(
+                &priced_session("known"),
+                &CostScenario::default(),
+                &Offline,
+            )
+            .settled
+        );
+
+        struct Offline;
+        impl PricingProvider for Offline {
+            fn quote(
+                &self,
+                _model: &str,
+                _at: Option<chrono::DateTime<chrono::Utc>>,
+                _usage: TokenUsage,
+            ) -> Result<PriceQuote, QuoteError> {
+                Err(QuoteError::provisional("pricing request failed"))
+            }
+        }
     }
 
     fn priced_session(model: &str) -> AgentSession {

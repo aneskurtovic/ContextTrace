@@ -39,8 +39,8 @@ use std::fmt;
 
 pub use archive::{default_transform, RedactingTransform, VerbatimTransform};
 pub use corpus::{
-    AgentTotals, Corpus, CorpusReport, DayTotals, PressureBands, ProjectTotals, SessionRank,
-    ToolTotals,
+    AgentTotals, Corpus, CorpusReport, DayTotals, MeasuredSession, PressureBands, ProjectTotals,
+    SessionContribution, SessionRank, ToolTotals,
 };
 pub use cost::{
     compare as compare_cost, project as project_cost, project_scenario as project_cost_scenario,
@@ -686,7 +686,25 @@ impl ContextTrace {
     ///
     /// `progress` is called after each session with the number completed and
     /// the total discovered.
-    pub fn sweep_corpus(&self, mut progress: impl FnMut(usize, usize)) -> corpus::CorpusReport {
+    pub fn sweep_corpus(&self, progress: impl FnMut(usize, usize)) -> corpus::CorpusReport {
+        self.sweep_corpus_reusing(&[], progress).0
+    }
+
+    /// [`ContextTrace::sweep_corpus`], parsing only the sessions `previous`
+    /// cannot answer for.
+    ///
+    /// A stored contribution is reused when its log has the same path, size
+    /// and last activity and every price in it is final. Returns the report
+    /// with every session's contribution, to pass back in next time.
+    pub fn sweep_corpus_reusing(
+        &self,
+        previous: &[corpus::MeasuredSession],
+        mut progress: impl FnMut(usize, usize),
+    ) -> (corpus::CorpusReport, Vec<corpus::MeasuredSession>) {
+        let previous: std::collections::HashMap<&str, &corpus::MeasuredSession> = previous
+            .iter()
+            .map(|session| (session.fingerprint.path.as_str(), session))
+            .collect();
         let total: usize = self
             .bindings
             .iter()
@@ -700,19 +718,22 @@ impl ContextTrace {
             .sum();
         let mut done = 0usize;
         let mut collected = corpus::Corpus::new();
+        let mut measured = Vec::new();
         for binding in &self.bindings {
             let before = done;
-            corpus::sweep_adapter_with_pricing(
+            corpus::sweep_adapter_reusing(
                 binding.adapter.as_ref(),
                 &mut collected,
                 self.pricing.as_ref(),
+                &previous,
+                &mut measured,
                 |completed| {
                     done = before + completed;
                     progress(done, total);
                 },
             );
         }
-        collected.finish()
+        (collected.finish(), measured)
     }
 
     /// One window of a session's conversation, read back from its log.

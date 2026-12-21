@@ -6,9 +6,9 @@
 use crate::cost;
 use ct_domain::model::event::EventKind;
 use ct_domain::ports::AgentAdapter;
-use ct_domain::{AgentKind, AgentSession, SessionDescriptor};
+use ct_domain::{AgentKind, AgentSession, SessionDescriptor, SessionFingerprint};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// How many entries each ranking keeps. A ranking is read to find the
 /// offenders, not to enumerate the corpus.
@@ -144,6 +144,221 @@ pub struct CorpusReport {
     pub costliest_sessions: Vec<SessionRank>,
 }
 
+/// Which band a session's closest approach to its window falls in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Pressure {
+    Comfortable,
+    Warming,
+    Tight,
+    Critical,
+    Unmeasured,
+}
+
+/// Everything one parsed session adds to the corpus.
+///
+/// Kept apart from the parse so a sweep can store it and reuse it while the
+/// session's log is unchanged: parsing is most of a sweep's cost, and on a
+/// machine running agents most logs have not changed since the last one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionContribution {
+    turns: usize,
+    events: usize,
+    output_tokens: u64,
+    unrecognised_events: u32,
+    cost_micros: u64,
+    unpriced_turns: usize,
+    settled: bool,
+    tool_calls: usize,
+    tool_errors: usize,
+    compactions: usize,
+    compactions_measured: usize,
+    reclaimed_tokens: u64,
+    compacted: bool,
+    pressure: Pressure,
+    last_activity: Option<chrono::DateTime<chrono::Utc>>,
+    peak_prompt_tokens: Option<u32>,
+    /// Per day; `sessions` is 1 only on the day of the first timed turn.
+    days: Vec<DayTotals>,
+    models: Vec<(String, usize)>,
+    tools: Vec<ToolTotals>,
+}
+
+impl SessionContribution {
+    /// Measure one parsed session, pricing its turns with `pricing`.
+    pub fn measure(
+        session: &AgentSession,
+        pricing: &dyn ct_domain::pricing::PricingProvider,
+    ) -> Self {
+        let cost =
+            cost::project_scenario_with_provider(session, &cost::CostScenario::default(), pricing);
+        let mut contribution = Self {
+            turns: session.turn_count(),
+            events: session.events().len(),
+            output_tokens: u64::from(session.total_output_tokens()),
+            unrecognised_events: session.unrecognised_total(),
+            cost_micros: cost.total.0,
+            unpriced_turns: cost.unpriced.len(),
+            settled: cost.settled,
+            tool_calls: 0,
+            tool_errors: 0,
+            compactions: 0,
+            compactions_measured: 0,
+            reclaimed_tokens: 0,
+            compacted: false,
+            pressure: pressure(session),
+            last_activity: session.metadata().last_activity,
+            peak_prompt_tokens: session.peak_prompt_tokens(),
+            days: Vec::new(),
+            models: Vec::new(),
+            tools: Vec::new(),
+        };
+        contribution.measure_activity(session);
+        contribution.measure_events(session);
+        contribution
+    }
+
+    /// Whether this contribution stays correct for as long as its log is
+    /// unchanged: every price and pricing refusal in it is final.
+    pub fn settled(&self) -> bool {
+        self.settled
+    }
+
+    /// Turns per day, from the timestamps the turns themselves carry.
+    ///
+    /// A session is counted on the day its first *timestamped* turn ran, not
+    /// on its file's modification time: a session left open overnight would
+    /// otherwise land on the day it was closed.
+    fn measure_activity(&mut self, session: &AgentSession) {
+        let mut days: BTreeMap<String, DayTotals> = BTreeMap::new();
+        let mut first_day: Option<String> = None;
+        for turn in session.turns() {
+            let Some(timestamp) = turn.timestamp else {
+                continue;
+            };
+            let day = timestamp.format("%Y-%m-%d").to_string();
+            let totals = days.entry(day.clone()).or_insert_with(|| DayTotals {
+                day: day.clone(),
+                ..DayTotals::default()
+            });
+            totals.turns += 1;
+            totals.output_tokens += u64::from(turn.usage.output.unwrap_or(0));
+            first_day.get_or_insert(day);
+        }
+        if let Some(totals) = first_day.and_then(|day| days.get_mut(&day)) {
+            totals.sessions += 1;
+        }
+        self.days = days.into_values().collect();
+
+        let mut models: BTreeMap<String, usize> = BTreeMap::new();
+        for turn in session.turns() {
+            if let Some(model) = &turn.model {
+                *models.entry(model.clone()).or_default() += 1;
+            }
+        }
+        self.models = models.into_iter().collect();
+    }
+
+    fn measure_events(&mut self, session: &AgentSession) {
+        // Result sizes are attributed to the tool that was *called*, which
+        // means resolving a result back to its call: both agents put the tool
+        // name on the call and only sometimes on the result.
+        let mut called: BTreeMap<&str, &str> = BTreeMap::new();
+        for kind in session
+            .events()
+            .iter()
+            .flat_map(|event| event.tool_operations())
+        {
+            if let EventKind::ToolCall {
+                tool,
+                call_id: Some(id),
+                ..
+            } = kind
+            {
+                called.insert(id.as_str(), tool.as_str());
+            }
+        }
+
+        let mut tools: BTreeMap<String, ToolTotals> = BTreeMap::new();
+        for kind in session.events().iter().flat_map(|event| {
+            event.tool_operations().chain(
+                std::iter::once(&event.kind).filter(|kind| matches!(kind, EventKind::Compacted(_))),
+            )
+        }) {
+            match kind {
+                EventKind::ToolCall { tool, .. } => {
+                    self.tool_calls += 1;
+                    tools
+                        .entry(tool.clone())
+                        .or_insert_with(|| ToolTotals {
+                            tool: tool.clone(),
+                            ..ToolTotals::default()
+                        })
+                        .calls += 1;
+                }
+                EventKind::ToolResult {
+                    tool,
+                    call_id,
+                    char_len,
+                    is_error,
+                } => {
+                    let name = tool
+                        .as_deref()
+                        .or_else(|| call_id.as_deref().and_then(|id| called.get(id).copied()))
+                        .unwrap_or("unattributed");
+                    let totals = tools.entry(name.to_string()).or_insert_with(|| ToolTotals {
+                        tool: name.to_string(),
+                        ..ToolTotals::default()
+                    });
+                    totals.result_chars += u64::from(*char_len);
+                    if *is_error {
+                        totals.errors += 1;
+                        self.tool_errors += 1;
+                    }
+                }
+                EventKind::Compacted(facts) => {
+                    self.compactions += 1;
+                    if let (Some(before), Some(after)) = (facts.tokens_before, facts.tokens_after) {
+                        self.compactions_measured += 1;
+                        self.reclaimed_tokens += u64::from(before.saturating_sub(after));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.tools = tools.into_values().collect();
+        self.compacted = session
+            .events()
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::Compacted(_)));
+    }
+}
+
+/// Which band this session's closest approach to its ceiling falls in.
+fn pressure(session: &AgentSession) -> Pressure {
+    let Some(window) = session
+        .metadata()
+        .context_window
+        .filter(|window| *window > 0)
+    else {
+        return Pressure::Unmeasured;
+    };
+    let Some(peak) = session.peak_prompt_tokens() else {
+        return Pressure::Unmeasured;
+    };
+    let share = f64::from(peak) / f64::from(window);
+    if share >= 0.9 {
+        Pressure::Critical
+    } else if share >= 0.75 {
+        Pressure::Tight
+    } else if share >= 0.5 {
+        Pressure::Warming
+    } else {
+        Pressure::Comfortable
+    }
+}
+
 /// Accumulates one session at a time so the caller can report progress.
 ///
 /// Separate from [`CorpusReport`] because the two have different shapes: this
@@ -182,32 +397,54 @@ impl Corpus {
         session: &AgentSession,
         pricing: &dyn ct_domain::pricing::PricingProvider,
     ) {
-        let agent = descriptor.agent;
-        let turns = session.turn_count();
-        let output = u64::from(session.total_output_tokens());
+        self.add_contribution(descriptor, &SessionContribution::measure(session, pricing));
+    }
 
-        self.report.sessions += 1;
-        self.report.turns += turns;
-        self.report.events += session.events().len();
-        self.report.output_tokens += output;
-        self.report.unrecognised_events = self
-            .report
+    /// Fold one session's measured contribution into the totals.
+    ///
+    /// Identity, title and project come from `descriptor` rather than the
+    /// contribution, because they can change without the log changing.
+    pub fn add_contribution(
+        &mut self,
+        descriptor: &SessionDescriptor,
+        session: &SessionContribution,
+    ) {
+        let agent = descriptor.agent;
+        let report = &mut self.report;
+        report.sessions += 1;
+        report.turns += session.turns;
+        report.events += session.events;
+        report.output_tokens += session.output_tokens;
+        report.unrecognised_events = report
             .unrecognised_events
-            .saturating_add(session.unrecognised_total());
+            .saturating_add(session.unrecognised_events);
+        report.cost_micros += session.cost_micros;
+        report.unpriced_turns += session.unpriced_turns;
+        report.tool_calls += session.tool_calls;
+        report.tool_errors += session.tool_errors;
+        report.compactions += session.compactions;
+        report.compactions_measured += session.compactions_measured;
+        report.reclaimed_tokens += session.reclaimed_tokens;
+        if session.compacted {
+            report.sessions_with_compaction += 1;
+        }
+        let bands = &mut report.pressure;
+        match session.pressure {
+            Pressure::Comfortable => bands.comfortable += 1,
+            Pressure::Warming => bands.warming += 1,
+            Pressure::Tight => bands.tight += 1,
+            Pressure::Critical => bands.critical += 1,
+            Pressure::Unmeasured => bands.unmeasured += 1,
+        }
 
         let agent_totals = self.agents.entry(agent).or_insert_with(|| AgentTotals {
             agent: agent.to_string(),
             ..AgentTotals::default()
         });
         agent_totals.sessions += 1;
-        agent_totals.turns += turns;
-        agent_totals.events += session.events().len();
-        agent_totals.output_tokens += output;
-
-        let report =
-            cost::project_scenario_with_provider(session, &cost::CostScenario::default(), pricing);
-        self.report.cost_micros += report.total.0;
-        self.report.unpriced_turns += report.unpriced.len();
+        agent_totals.turns += session.turns;
+        agent_totals.events += session.events;
+        agent_totals.output_tokens += session.output_tokens;
 
         let project = descriptor
             .project
@@ -221,160 +458,49 @@ impl Corpus {
                     ..ProjectTotals::default()
                 });
         project_totals.sessions += 1;
-        project_totals.turns += turns;
-        project_totals.output_tokens += output;
-        project_totals.cost_micros += report.total.0;
+        project_totals.turns += session.turns;
+        project_totals.output_tokens += session.output_tokens;
+        project_totals.cost_micros += session.cost_micros;
 
-        self.add_activity(session);
-        self.add_events(session);
-        self.add_pressure(session);
+        for day in &session.days {
+            let totals = self
+                .days
+                .entry(day.day.clone())
+                .or_insert_with(|| DayTotals {
+                    day: day.day.clone(),
+                    ..DayTotals::default()
+                });
+            totals.sessions += day.sessions;
+            totals.turns += day.turns;
+            totals.output_tokens += day.output_tokens;
+        }
+        for (model, turns) in &session.models {
+            *self.models.entry(model.clone()).or_default() += turns;
+        }
+        for tool in &session.tools {
+            let totals = self
+                .tools
+                .entry(tool.tool.clone())
+                .or_insert_with(|| ToolTotals {
+                    tool: tool.tool.clone(),
+                    ..ToolTotals::default()
+                });
+            totals.calls += tool.calls;
+            totals.errors += tool.errors;
+            totals.result_chars += tool.result_chars;
+        }
 
         self.ranked.push(SessionRank {
             id: descriptor.id.to_string(),
             agent: agent.to_string(),
             title: descriptor.title.as_ref().map(|title| title.text.clone()),
             project: descriptor.project.clone(),
-            last_activity: session.metadata().last_activity,
-            turns,
-            peak_prompt_tokens: session.peak_prompt_tokens(),
-            output_tokens: output,
-            cost_micros: report.total.0,
+            last_activity: session.last_activity,
+            turns: session.turns,
+            peak_prompt_tokens: session.peak_prompt_tokens,
+            output_tokens: session.output_tokens,
+            cost_micros: session.cost_micros,
         });
-    }
-
-    /// Turns per day, from the timestamps the turns themselves carry.
-    ///
-    /// A session is counted on the day its first *timestamped* turn ran, not
-    /// on its file's modification time: a session left open overnight would
-    /// otherwise land on the day it was closed.
-    fn add_activity(&mut self, session: &AgentSession) {
-        let mut first_day: Option<String> = None;
-        for turn in session.turns() {
-            let Some(timestamp) = turn.timestamp else {
-                continue;
-            };
-            let day = timestamp.format("%Y-%m-%d").to_string();
-            let totals = self.days.entry(day.clone()).or_insert_with(|| DayTotals {
-                day: day.clone(),
-                ..DayTotals::default()
-            });
-            totals.turns += 1;
-            totals.output_tokens += u64::from(turn.usage.output.unwrap_or(0));
-            first_day.get_or_insert(day);
-        }
-        if let Some(totals) = first_day.and_then(|day| self.days.get_mut(&day)) {
-            totals.sessions += 1;
-        }
-        for turn in session.turns() {
-            if let Some(model) = &turn.model {
-                *self.models.entry(model.clone()).or_default() += 1;
-            }
-        }
-    }
-
-    fn add_events(&mut self, session: &AgentSession) {
-        // Result sizes are attributed to the tool that was *called*, which
-        // means resolving a result back to its call: both agents put the tool
-        // name on the call and only sometimes on the result.
-        let mut called: BTreeMap<&str, &str> = BTreeMap::new();
-        for kind in session
-            .events()
-            .iter()
-            .flat_map(|event| event.tool_operations())
-        {
-            if let EventKind::ToolCall {
-                tool,
-                call_id: Some(id),
-                ..
-            } = kind
-            {
-                called.insert(id.as_str(), tool.as_str());
-            }
-        }
-
-        for kind in session.events().iter().flat_map(|event| {
-            event.tool_operations().chain(
-                std::iter::once(&event.kind).filter(|kind| matches!(kind, EventKind::Compacted(_))),
-            )
-        }) {
-            match kind {
-                EventKind::ToolCall { tool, .. } => {
-                    self.report.tool_calls += 1;
-                    self.tools
-                        .entry(tool.clone())
-                        .or_insert_with(|| ToolTotals {
-                            tool: tool.clone(),
-                            ..ToolTotals::default()
-                        })
-                        .calls += 1;
-                }
-                EventKind::ToolResult {
-                    tool,
-                    call_id,
-                    char_len,
-                    is_error,
-                } => {
-                    let name = tool
-                        .as_deref()
-                        .or_else(|| call_id.as_deref().and_then(|id| called.get(id).copied()))
-                        .unwrap_or("unattributed");
-                    let totals = self
-                        .tools
-                        .entry(name.to_string())
-                        .or_insert_with(|| ToolTotals {
-                            tool: name.to_string(),
-                            ..ToolTotals::default()
-                        });
-                    totals.result_chars += u64::from(*char_len);
-                    if *is_error {
-                        totals.errors += 1;
-                        self.report.tool_errors += 1;
-                    }
-                }
-                EventKind::Compacted(facts) => {
-                    self.report.compactions += 1;
-                    if let (Some(before), Some(after)) = (facts.tokens_before, facts.tokens_after) {
-                        self.report.compactions_measured += 1;
-                        self.report.reclaimed_tokens += u64::from(before.saturating_sub(after));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if session
-            .events()
-            .iter()
-            .any(|event| matches!(event.kind, EventKind::Compacted(_)))
-        {
-            self.report.sessions_with_compaction += 1;
-        }
-    }
-
-    /// Which band this session's closest approach to its ceiling falls in.
-    fn add_pressure(&mut self, session: &AgentSession) {
-        let bands = &mut self.report.pressure;
-        let Some(window) = session
-            .metadata()
-            .context_window
-            .filter(|window| *window > 0)
-        else {
-            bands.unmeasured += 1;
-            return;
-        };
-        let Some(peak) = session.peak_prompt_tokens() else {
-            bands.unmeasured += 1;
-            return;
-        };
-        let share = f64::from(peak) / f64::from(window);
-        if share >= 0.9 {
-            bands.critical += 1;
-        } else if share >= 0.75 {
-            bands.tight += 1;
-        } else if share >= 0.5 {
-            bands.warming += 1;
-        } else {
-            bands.comfortable += 1;
-        }
     }
 
     /// Sort, truncate and hand back the finished report.
@@ -445,16 +571,77 @@ pub fn sweep_adapter_with_pricing(
     adapter: &dyn AgentAdapter,
     corpus: &mut Corpus,
     pricing: &dyn ct_domain::pricing::PricingProvider,
+    progress: impl FnMut(usize),
+) {
+    sweep_adapter_reusing(
+        adapter,
+        corpus,
+        pricing,
+        &HashMap::new(),
+        &mut Vec::new(),
+        progress,
+    );
+}
+
+/// A session's contribution beside the state of the log it was measured from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasuredSession {
+    pub fingerprint: SessionFingerprint,
+    /// `None` when the log could not be parsed.
+    pub contribution: Option<SessionContribution>,
+}
+
+impl MeasuredSession {
+    /// The stored contribution, if it still describes this log exactly.
+    ///
+    /// Unparsed logs are always tried again: a read can fail because an agent
+    /// was writing the file at that moment.
+    fn reusable_for(&self, fingerprint: &SessionFingerprint) -> Option<&SessionContribution> {
+        self.contribution
+            .as_ref()
+            .filter(|contribution| contribution.settled && self.fingerprint == *fingerprint)
+    }
+}
+
+/// Like [`sweep_adapter_with_pricing`], but reusing `previous` contributions
+/// whose logs are unchanged and whose prices are final, and appending what
+/// every session contributed to `measured`.
+pub fn sweep_adapter_reusing(
+    adapter: &dyn AgentAdapter,
+    corpus: &mut Corpus,
+    pricing: &dyn ct_domain::pricing::PricingProvider,
+    previous: &HashMap<&str, &MeasuredSession>,
+    measured: &mut Vec<MeasuredSession>,
     mut progress: impl FnMut(usize),
 ) {
     let Ok(descriptors) = adapter.discover() else {
         return;
     };
     for (done, descriptor) in descriptors.into_iter().enumerate() {
-        match adapter.load(&descriptor) {
-            Ok(session) => corpus.add_with_pricing(&descriptor, &session, pricing),
-            Err(_) => corpus.add_unreadable(),
+        let fingerprint = SessionFingerprint {
+            path: descriptor.path.clone(),
+            size_bytes: descriptor.size_bytes,
+            last_activity: descriptor.last_activity,
+        };
+        let stored = previous
+            .get(descriptor.path.as_str())
+            .and_then(|session| session.reusable_for(&fingerprint))
+            .cloned();
+        let contribution = stored.or_else(|| {
+            adapter
+                .load(&descriptor)
+                .ok()
+                .map(|session| SessionContribution::measure(&session, pricing))
+        });
+        match &contribution {
+            Some(contribution) => corpus.add_contribution(&descriptor, contribution),
+            None => corpus.add_unreadable(),
         }
+        measured.push(MeasuredSession {
+            fingerprint,
+            contribution,
+        });
         progress(done + 1);
     }
 }
@@ -763,5 +950,122 @@ mod tests {
         let read: CorpusReport = serde_json::from_str(&json).expect("and reads back");
 
         assert_eq!(read, report);
+    }
+
+    /// Serves sessions whose output is their file size, and counts parses.
+    struct Logs {
+        descriptors: std::sync::Mutex<Vec<SessionDescriptor>>,
+        loads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl AgentAdapter for Logs {
+        fn agent(&self) -> AgentKind {
+            AgentKind::Codex
+        }
+        fn roots(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn discover(&self) -> ct_domain::ports::PortResult<Vec<SessionDescriptor>> {
+            Ok(self.descriptors.lock().unwrap().clone())
+        }
+        fn load(
+            &self,
+            descriptor: &SessionDescriptor,
+        ) -> ct_domain::ports::PortResult<AgentSession> {
+            self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut turn = turn(1, Some(1_000), Some(descriptor.size_bytes as u32));
+            turn.model = Some(descriptor.id.to_string());
+            turn.usage.cache_read = Some(0);
+            Ok(session(Some(100_000), vec![turn], Vec::new()))
+        }
+        fn reconstruct(
+            &self,
+            _session: &AgentSession,
+            _turn: TurnNumber,
+            _estimator: &dyn ct_domain::ports::TokenEstimator,
+        ) -> ct_domain::ports::PortResult<ct_domain::ports::ReconstructedContext> {
+            Err(ct_domain::ports::PortError::Unsupported(
+                "test adapter".into(),
+            ))
+        }
+    }
+
+    /// Final prices, except for the model named `live`.
+    struct Prices;
+
+    impl ct_domain::pricing::PricingProvider for Prices {
+        fn quote(
+            &self,
+            model: &str,
+            _at: Option<chrono::DateTime<chrono::Utc>>,
+            _usage: TokenUsage,
+        ) -> Result<ct_domain::pricing::PriceQuote, ct_domain::pricing::QuoteError> {
+            Ok(ct_domain::pricing::PriceQuote {
+                rate: ct_domain::pricing::ModelRate {
+                    input_per_million: 1_000_000,
+                    output_per_million: 1_000_000,
+                    cache_read_per_million: 0,
+                    cache_write_per_million: 0,
+                },
+                version: "test".into(),
+                source: "test".into(),
+                warning: String::new(),
+                settled: model != "live",
+            })
+        }
+    }
+
+    #[test]
+    fn a_reusing_sweep_parses_only_changed_or_unsettled_logs_and_matches_a_full_one() {
+        let logs = Logs {
+            descriptors: std::sync::Mutex::new(vec![
+                descriptor("a", "p"),
+                descriptor("b", "q"),
+                descriptor("live", "p"),
+            ]),
+            loads: Default::default(),
+        };
+        let sweep = |previous: &[MeasuredSession]| {
+            let previous = previous
+                .iter()
+                .map(|session| (session.fingerprint.path.as_str(), session))
+                .collect();
+            let mut corpus = Corpus::new();
+            let mut measured = Vec::new();
+            sweep_adapter_reusing(
+                &logs,
+                &mut corpus,
+                &Prices,
+                &previous,
+                &mut measured,
+                |_| {},
+            );
+            (corpus.finish(), measured)
+        };
+        let loads = || logs.loads.swap(0, std::sync::atomic::Ordering::SeqCst);
+
+        let (_, first) = sweep(&[]);
+        assert_eq!(loads(), 3);
+
+        // Stored on disk between launches.
+        let first: Vec<MeasuredSession> =
+            serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
+        logs.descriptors.lock().unwrap()[1].size_bytes = 20;
+        let (reused, _) = sweep(&first);
+        assert_eq!(loads(), 2, "b changed and live's price can still move");
+
+        let (full, _) = sweep(&[]);
+        assert_eq!(reused, full);
+        assert_eq!(reused.output_tokens, 10 + 20 + 10);
+
+        // A project moved without its log changing: identity is not stored.
+        logs.descriptors.lock().unwrap()[0].project = Some("moved".into());
+        let (_, second) = sweep(&[]);
+        loads();
+        let (moved, _) = sweep(&second);
+        assert!(moved
+            .by_project
+            .iter()
+            .any(|project| project.project == "moved"));
     }
 }
