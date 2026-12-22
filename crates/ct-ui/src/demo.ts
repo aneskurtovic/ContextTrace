@@ -1287,6 +1287,7 @@ export const demoCorpus: CorpusReport = {
   outputTokens: 1_699_968,
   unreadable: 0,
   unrecognisedEvents: 0,
+  unrecognisedTypes: [],
   compactions: 22,
   sessionsWithCompaction: 19,
   compactionsMeasured: 0,

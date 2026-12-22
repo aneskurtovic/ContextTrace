@@ -57,6 +57,17 @@ pub struct ProjectTotals {
     pub cost_micros: u64,
 }
 
+/// A record type this build does not know, and how often it appeared.
+///
+/// Named so a reader can tell new bookkeeping from a real format change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnrecognisedType {
+    pub agent: String,
+    pub raw_type: String,
+    pub events: u32,
+}
+
 /// A tool's whole footprint across the corpus.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,6 +122,10 @@ pub struct CorpusReport {
     /// warning `ct doctor --dir` reports, in the view people will actually
     /// have open.
     pub unrecognised_events: u32,
+    /// Those events by type, most frequent first. Defaulted so a report
+    /// remembered by an older build can still paint the dashboard.
+    #[serde(default)]
+    pub unrecognised_types: Vec<UnrecognisedType>,
     pub compactions: usize,
     pub sessions_with_compaction: usize,
     /// Compactions that recorded both a before and an after size.
@@ -167,6 +182,8 @@ pub struct SessionContribution {
     events: usize,
     output_tokens: u64,
     unrecognised_events: u32,
+    #[serde(default)]
+    unrecognised_types: Vec<(String, u32)>,
     cost_micros: u64,
     unpriced_turns: usize,
     settled: bool,
@@ -198,6 +215,7 @@ impl SessionContribution {
             events: session.events().len(),
             output_tokens: u64::from(session.total_output_tokens()),
             unrecognised_events: session.unrecognised_total(),
+            unrecognised_types: session.unrecognised().to_vec(),
             cost_micros: cost.total.0,
             unpriced_turns: cost.unpriced.len(),
             settled: cost.settled,
@@ -418,6 +436,20 @@ impl Corpus {
         report.unrecognised_events = report
             .unrecognised_events
             .saturating_add(session.unrecognised_events);
+        for (raw_type, events) in &session.unrecognised_types {
+            let known = report
+                .unrecognised_types
+                .iter_mut()
+                .find(|known| known.agent == agent.to_string() && known.raw_type == *raw_type);
+            match known {
+                Some(known) => known.events = known.events.saturating_add(*events),
+                None => report.unrecognised_types.push(UnrecognisedType {
+                    agent: agent.to_string(),
+                    raw_type: raw_type.clone(),
+                    events: *events,
+                }),
+            }
+        }
         report.cost_micros += session.cost_micros;
         report.unpriced_turns += session.unpriced_turns;
         report.tool_calls += session.tool_calls;
@@ -506,6 +538,12 @@ impl Corpus {
     /// Sort, truncate and hand back the finished report.
     pub fn finish(mut self) -> CorpusReport {
         self.report.by_agent = self.agents.into_values().collect();
+        self.report.unrecognised_types.sort_by(|left, right| {
+            right
+                .events
+                .cmp(&left.events)
+                .then_with(|| left.raw_type.cmp(&right.raw_type))
+        });
 
         let mut projects: Vec<_> = self.projects.into_values().collect();
         projects.sort_by(|left, right| {
@@ -735,6 +773,43 @@ mod tests {
         let restored: Event = serde_json::from_value(value).unwrap();
         assert_eq!(restored.tool_operations().count(), 1);
         assert_eq!(restored.char_len(), Some(20));
+    }
+
+    #[test]
+    fn unrecognised_events_are_named_across_sessions_and_older_reports_still_load() {
+        let with_types = |types: &[(&str, u32)]| {
+            AgentSession::new(
+                SessionId::new("s").unwrap(),
+                AgentKind::Codex,
+                SessionMetadata::default(),
+                Vec::new(),
+                Vec::new(),
+                types
+                    .iter()
+                    .map(|(name, n)| (name.to_string(), *n))
+                    .collect(),
+            )
+        };
+        let mut corpus = Corpus::new();
+        corpus.add(
+            &descriptor("a", "p"),
+            &with_types(&[("rare", 1), ("new", 2)]),
+        );
+        corpus.add(&descriptor("b", "p"), &with_types(&[("new", 3)]));
+        let report = corpus.finish();
+        assert_eq!(report.unrecognised_events, 6);
+        let named: Vec<_> = report
+            .unrecognised_types
+            .iter()
+            .map(|kind| (kind.agent.as_str(), kind.raw_type.as_str(), kind.events))
+            .collect();
+        assert_eq!(named, [("codex", "new", 5), ("codex", "rare", 1)]);
+
+        let mut stored = serde_json::to_value(&report).unwrap();
+        stored.as_object_mut().unwrap().remove("unrecognisedTypes");
+        let restored: CorpusReport = serde_json::from_value(stored).unwrap();
+        assert_eq!(restored.unrecognised_events, 6);
+        assert!(restored.unrecognised_types.is_empty());
     }
 
     #[test]

@@ -2950,7 +2950,7 @@ function CorpusPanel({
           {report.unreadable > 0 &&
             `${report.unreadable} session(s) could not be parsed and are excluded from every figure above. `}
           {report.unrecognisedEvents > 0 &&
-            `${report.unrecognisedEvents.toLocaleString()} event(s) were not recognised by this build.`}
+            `${report.unrecognisedEvents.toLocaleString()} event(s) were not recognised by this build${describeUnrecognised(report.unrecognisedTypes)}.`}
         </p>
       )}
 
@@ -3085,6 +3085,14 @@ function CorpusPanel({
 
     </main>
   );
+}
+
+/** The most frequent unknown record types, so new bookkeeping reads differently from a format change. */
+function describeUnrecognised(types: CorpusReport["unrecognisedTypes"]): string {
+  if (!types.length) return "";
+  const shown = types.slice(0, 3).map((type) => `${type.rawType.slice(0, 60)} (${type.events.toLocaleString()})`);
+  const more = types.length - shown.length;
+  return `: ${shown.join(", ")}${more > 0 ? ` and ${more} more type(s)` : ""}`;
 }
 
 const TRANSCRIPT_KIND_LABELS: Record<TranscriptKind, string> = {

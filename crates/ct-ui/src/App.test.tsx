@@ -1088,6 +1088,20 @@ describe("corpus overview", () => {
     expect(rankedRow().querySelector("time")?.dateTime).toBe(demoCorpus.largestSessions[0].lastActivity);
     await waitFor(() => expect(screen.queryByText(/from the last sweep/)).toBeNull());
   });
+  it("names the record types this build did not recognise", async () => {
+    mockedApi.searchSessions.mockResolvedValue(sessionPage([demoSessions[0]]));
+    mockedApi.getCorpus.mockResolvedValue({ ...demoCorpus, unrecognisedEvents: 1_880, unrecognisedTypes: [
+      { agent: "claude-code", rawType: "api-request-route", events: 1_371 },
+      { agent: "claude-code", rawType: "call-started", events: 501 },
+      { agent: "codex", rawType: "third", events: 5 },
+      { agent: "codex", rawType: "fourth", events: 3 },
+    ] });
+    render(<App />);
+    expect(await screen.findByText(
+      "1,880 event(s) were not recognised by this build: api-request-route (1,371), call-started (501), third (5) and 1 more type(s).",
+    )).toBeTruthy();
+  });
+
   it("summarises every session and states what it could not measure", async () => {
     mockedApi.searchSessions.mockResolvedValue(sessionPage([demoSessions[0]]));
     render(<App />);

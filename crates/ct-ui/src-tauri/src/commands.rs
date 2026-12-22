@@ -3127,7 +3127,7 @@ pub fn get_context(
 ///
 /// Another build may parse the same log differently, so its contributions
 /// are measured again; its report can still paint the dashboard meanwhile.
-const CORPUS_CACHE_BUILD: &str = concat!("2-", env!("CARGO_PKG_VERSION"));
+const CORPUS_CACHE_BUILD: &str = concat!("3-", env!("CARGO_PKG_VERSION"));
 
 /// The remembered sweep, as it sits on disk.
 ///

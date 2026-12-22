@@ -133,6 +133,8 @@ export interface CorpusReport {
   outputTokens: number;
   unreadable: number;
   unrecognisedEvents: number;
+  /** The same events by type, most frequent first. */
+  unrecognisedTypes: { agent: string; rawType: string; events: number }[];
   compactions: number;
   sessionsWithCompaction: number;
   /** Compactions that recorded both a before and an after size — the
