@@ -122,7 +122,8 @@ fn encoded_string(value: &str) -> String {
 }
 
 fn display_string(value: &str) -> String {
-    if value.contains(['\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}']) {
+    // U+2018-201B close a single-quoted string, U+201C-201E a double-quoted one.
+    if value.contains(|c| matches!(c, '\u{2018}'..='\u{201e}')) {
         encoded_string(value)
     } else {
         format!("'{}'", value.replace('\'', "''"))
@@ -188,8 +189,9 @@ fn display_command(
     if windows {
         let mut invocation = format!("& {} {}", display_string(executable), arguments(agent, id));
         if agent == AgentKind::Codex {
-            if let Some(path) = directory {
-                invocation.push_str(&format!(" --cd {}", display_string(path)));
+            if directory.is_some() {
+                // See `terminal_command`: the folder is set just before this.
+                invocation.push_str(" --cd .");
             }
         }
         match directory {
@@ -260,7 +262,9 @@ fn terminal_command(plan: &ResumePlan, executable: &Path) -> Result<std::process
         arguments(agent, &plan.id)
     );
     if agent == AgentKind::Codex {
-        script.push_str(&format!(" --cd {}", encoded_string(directory)));
+        // The script is already in the folder. Naming it again would let a
+        // `.cmd` shim's cmd.exe run part of a folder name containing `&`.
+        script.push_str(" --cd .");
     }
     let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let windows =
@@ -536,7 +540,57 @@ mod tests {
             .command
             .contains("--resume '12345678"));
         assert!(!encoded_string(directory).contains("$(bad)"));
-        assert!(!display_string("C:/smart\u{2019}; bad").contains("; bad"));
+        // Every character PowerShell accepts as a single or double quote.
+        for quote in "\u{2018}\u{2019}\u{201a}\u{201b}\u{201c}\u{201d}\u{201e}".chars() {
+            assert!(!display_string(&format!("C:/smart{quote}; bad")).contains("; bad"));
+        }
+    }
+
+    // A `.cmd` shim makes cmd.exe parse the arguments again, and PowerShell
+    // leaves an argument without spaces unquoted, so `&` would start a command.
+    #[cfg(windows)]
+    #[test]
+    fn folder_names_never_become_commands_for_a_cmd_shim() {
+        use std::os::windows::process::CommandExt;
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("repo&echo INJECTED".replace(' ', ","));
+        std::fs::create_dir(&directory).unwrap();
+        let executable = root.path().join("codex.cmd");
+        std::fs::write(&executable, "@echo off\r\necho %*\r\ncd\r\n").unwrap();
+        let mut descriptor = super::super::tests::catalog_descriptor(0, "unused");
+        descriptor.agent = AgentKind::Codex;
+        descriptor.id = ct_domain::SessionId::new("12345678-1234-1234-1234-123456789abc").unwrap();
+        let plan = plan(
+            &descriptor,
+            descriptor.id.as_str(),
+            Some(directory.display().to_string()),
+            Some(&executable),
+        )
+        .unwrap();
+        let launch = terminal_command(&plan, &executable).unwrap();
+        let program = launch.get_program().to_owned();
+        let launch_args: Vec<_> = launch
+            .get_args()
+            .filter(|arg| *arg != "-NoExit")
+            .map(|arg| arg.to_owned())
+            .collect();
+        let copied: Vec<std::ffi::OsString> = ["-NoLogo", "-NoProfile", "-Command", &plan.command]
+            .map(Into::into)
+            .to_vec();
+        for args in [launch_args, copied] {
+            let output = std::process::Command::new(&program)
+                .args(args)
+                .creation_flags(0x0800_0000)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(text.contains("--cd"), "{text}");
+            assert!(text.contains("repo&echo,INJECTED"), "{text}");
+            assert!(
+                !text.lines().any(|line| line.trim() == "INJECTED"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -23,6 +23,9 @@ codex resume <session-id> --cd <working-folder>
 claude --resume <session-id>
 ```
 
+On Windows the command changes to the working folder first and then passes
+`--cd .`, so a folder name is never parsed as part of the command.
+
 **Open terminal** uses PowerShell on Windows or gnome-terminal, Konsole or
 xterm on Linux. On macOS, use **Copy command**. A successful launch means the
 terminal started. The agent handles session restoration and uses its own
