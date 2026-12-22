@@ -57,11 +57,14 @@
 pub mod config;
 mod parse;
 mod reconstruct;
+mod sizes;
 
 use crate::descriptors::DescriptorCache;
 use crate::home_dir;
 use crate::walk::{find_files, has_extension};
-use ct_domain::ports::{AgentAdapter, PortError, PortResult, ReconstructedContext, TokenEstimator};
+use ct_domain::ports::{
+    AgentAdapter, ContextSize, PortError, PortResult, ReconstructedContext, TokenEstimator,
+};
 use ct_domain::{
     AgentKind, AgentSession, SessionDescriptor, SessionId, SessionTitle, ThreadRole, TurnNumber,
 };
@@ -148,6 +151,10 @@ impl AgentAdapter for ClaudeCodeAdapter {
         estimator: &dyn TokenEstimator,
     ) -> PortResult<ReconstructedContext> {
         reconstruct::reconstruct(session, turn, estimator)
+    }
+
+    fn context_sizes(&self, session: &AgentSession) -> Option<Vec<Option<ContextSize>>> {
+        Some(sizes::context_sizes(session))
     }
 
     fn transcript_text(&self, raw_line: &str) -> Option<String> {

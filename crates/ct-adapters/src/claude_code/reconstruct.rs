@@ -35,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 /// Guard against a malformed or cyclic parent chain.
 ///
 /// Bound traversal of unusually long chains as well as malformed cycles.
-const MAX_CHAIN: usize = 100_000;
+pub(super) const MAX_CHAIN: usize = 100_000;
 
 pub fn reconstruct(
     session: &AgentSession,
@@ -106,7 +106,7 @@ pub fn reconstruct(
     })
 }
 
-fn index_by_uuid(session: &AgentSession) -> HashMap<&str, usize> {
+pub(super) fn index_by_uuid(session: &AgentSession) -> HashMap<&str, usize> {
     session
         .events()
         .iter()
@@ -216,7 +216,7 @@ fn to_item(
     })
 }
 
-fn classify(
+pub(super) fn classify(
     event: &Event,
     tool_names: &CallIndex<'_>,
 ) -> Option<(ContextCategory, ContextSource, String)> {

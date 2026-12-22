@@ -26,7 +26,9 @@ pub mod transcript;
 
 use ct_domain::model::archive::ArchiveEntry;
 use ct_domain::ports::ArchiveStore;
-use ct_domain::ports::{AgentAdapter, ExactRecount, PortError, RawEventSource, TokenEstimator};
+use ct_domain::ports::{
+    AgentAdapter, ContextSize, ExactRecount, PortError, RawEventSource, TokenEstimator,
+};
 use ct_domain::services::ratio::{self, DerivedRatio, TurnSample};
 use ct_domain::services::TokenCalibrator;
 use ct_domain::{
@@ -790,23 +792,44 @@ impl ContextTrace {
         binding: usize,
         ratio: DerivedRatio,
     ) -> Vec<ResidualPoint> {
-        let probe = CharProbe;
-        let adapter = &self.bindings[binding].adapter;
+        self.measured_turns(session, binding)
+            .into_iter()
+            .map(|(turn, tokens, size)| ResidualPoint {
+                turn: turn.get(),
+                prompt_tokens: tokens,
+                accounted: ratio.accounted_at(size.chars),
+                unlogged: ratio.unlogged_at(size.chars, tokens),
+                items: size.items,
+            })
+            .collect()
+    }
 
+    /// Each turn that reported a prompt size, with that size and how much
+    /// logged content its context held.
+    fn measured_turns(
+        &self,
+        session: &AgentSession,
+        binding: usize,
+    ) -> Vec<(TurnNumber, u32, ContextSize)> {
+        let adapter = &self.bindings[binding].adapter;
+        let sizes = adapter.context_sizes(session);
         session
             .turns()
             .iter()
-            .filter_map(|turn| {
+            .enumerate()
+            .filter_map(|(index, turn)| {
                 let tokens = turn.prompt_tokens()?;
-                let context = adapter.reconstruct(session, turn.number, &probe).ok()?;
-                let chars: u64 = context.items.iter().map(|i| i.tokens.tokens() as u64).sum();
-                Some(ResidualPoint {
-                    turn: turn.number.get(),
-                    prompt_tokens: tokens,
-                    accounted: ratio.accounted_at(chars),
-                    unlogged: ratio.unlogged_at(chars, tokens),
-                    items: context.items.len(),
-                })
+                let size = match &sizes {
+                    Some(sizes) => sizes.get(index).copied().flatten()?,
+                    None => {
+                        let context = adapter.reconstruct(session, turn.number, &CharProbe).ok()?;
+                        ContextSize {
+                            chars: context.items.iter().map(|i| i.tokens.tokens() as u64).sum(),
+                            items: context.items.len(),
+                        }
+                    }
+                };
+                Some((turn.number, tokens, size))
             })
             .collect()
     }
@@ -822,20 +845,13 @@ impl ContextTrace {
     /// Returns `None` when the session lacks enough growth to measure, which is
     /// normal for short sessions and not an error.
     pub fn derive_ratio(&self, session: &AgentSession, binding: usize) -> Option<DerivedRatio> {
-        let probe = CharProbe;
-        let adapter = &self.bindings[binding].adapter;
-
-        let samples: Vec<TurnSample> = session
-            .turns()
-            .iter()
-            .filter_map(|turn| {
-                let tokens = turn.prompt_tokens()?;
-                let context = adapter.reconstruct(session, turn.number, &probe).ok()?;
-                Some(TurnSample {
-                    chars: context.items.iter().map(|i| i.tokens.tokens() as u64).sum(),
-                    tokens,
-                    depth: context.items.len().min(u32::MAX as usize) as u32,
-                })
+        let samples: Vec<TurnSample> = self
+            .measured_turns(session, binding)
+            .into_iter()
+            .map(|(_, tokens, size)| TurnSample {
+                chars: size.chars,
+                tokens,
+                depth: size.items.min(u32::MAX as usize) as u32,
             })
             .collect();
 

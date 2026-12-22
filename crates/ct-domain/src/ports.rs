@@ -130,6 +130,13 @@ pub struct ReconstructedContext {
     pub preceding_compaction: Option<CompactionEvent>,
 }
 
+/// How much logged content one turn's context held, before any token estimate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextSize {
+    pub chars: u64,
+    pub items: usize,
+}
+
 /// A driven port: one agent's anti-corruption layer.
 ///
 /// Each implementation owns the whole of its agent's foreign model -- where its
@@ -174,6 +181,15 @@ pub trait AgentAdapter: Send + Sync {
         turn: TurnNumber,
         estimator: &dyn TokenEstimator,
     ) -> PortResult<ReconstructedContext>;
+
+    /// The size of the context [`reconstruct`](Self::reconstruct) would report
+    /// at each turn, in turn order, `None` where it would refuse.
+    ///
+    /// For adapters that can answer every turn at once. `None` overall means
+    /// the caller has to reconstruct each turn instead.
+    fn context_sizes(&self, _session: &AgentSession) -> Option<Vec<Option<ContextSize>>> {
+        None
+    }
 
     /// Re-count items by re-reading and re-tokenizing their source lines.
     ///
