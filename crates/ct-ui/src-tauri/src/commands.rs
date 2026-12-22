@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter};
 
 pub mod config;
+mod loads;
 pub mod local_files;
 pub mod notifications;
 mod observation;
@@ -143,6 +144,7 @@ pub struct AppState {
     archive: Option<ct_runtime::FileArchiveStore>,
     sessions: Mutex<BoundedCache<SessionKey, Arc<CachedSession>>>,
     lifecycles: Mutex<BoundedCache<SessionKey, Arc<LifecycleSweep>>>,
+    loads: loads::SessionLoads,
     /// The last corpus sweep, beside the corpus it was computed from.
     ///
     /// One entry, not a bounded cache: there is exactly one local corpus, and
@@ -214,6 +216,7 @@ impl AppState {
             archive,
             sessions: Mutex::new(BoundedCache::new(SESSION_CACHE_CAPACITY)),
             lifecycles: Mutex::new(BoundedCache::new(LIFECYCLE_CACHE_CAPACITY)),
+            loads: loads::SessionLoads::default(),
             corpus: Mutex::new(None),
             corpus_sweep: Mutex::new(()),
         }
@@ -247,6 +250,7 @@ impl AppState {
     /// every lifecycle derived from it are discarded together.
     pub(crate) fn invalidate_session(&self, agent: AgentKind, id: &str) {
         let key = (agent, id.to_string());
+        self.loads.invalidate(&key);
         self.sessions().remove(&key);
         self.lifecycles().remove(&key);
     }
@@ -255,9 +259,10 @@ impl AppState {
     ///
     /// Both the parse and every later analysis run with no lock held: the
     /// caller keeps the returned handle, so a doctor run over a large session
-    /// cannot stop the session list from answering on another thread. Two
-    /// threads may therefore load the same session at once, which costs a
-    /// duplicate parse and never a wrong answer.
+    /// cannot stop the session list from answering on another thread. A second
+    /// request for the same session waits for the first one's load rather than
+    /// repeating it. A load the log changed under still answers its caller,
+    /// but is not remembered.
     ///
     /// `agent` scopes the lookup rather than merely checking it afterwards. An
     /// id is unique within an agent and not across them, and a catalog row
@@ -275,6 +280,13 @@ impl AppState {
         if let Some(existing) = self.usable_cached_session(&key, analyzed) {
             return Ok(existing);
         }
+        let load = self.loads.of(&key);
+        let _loading = load.gate(analyzed);
+        // Whoever held the gate has usually just loaded this session.
+        if let Some(existing) = self.usable_cached_session(&key, analyzed) {
+            return Ok(existing);
+        }
+        let revision = load.revision();
 
         let loaded = match (&self.archive, analyzed) {
             (Some(archive), true) => self
@@ -305,7 +317,9 @@ impl AppState {
         {
             return Ok(existing);
         }
-        sessions.insert(key, Arc::clone(&cached));
+        if load.revision() == revision {
+            sessions.insert(key, Arc::clone(&cached));
+        }
         Ok(cached)
     }
 
@@ -459,6 +473,7 @@ impl AppState {
         refresh: Option<bool>,
     ) -> Result<SessionPage, String> {
         if refresh.unwrap_or(false) {
+            self.loads.invalidate_all();
             self.sessions().clear();
             self.lifecycles().clear();
         }
@@ -820,9 +835,14 @@ impl AppState {
         let sweep = match swept {
             Some(sweep) => sweep,
             None => {
+                let load = self.loads.of(&key);
+                let revision = load.revision();
                 let cached = self.cached_session(agent, id, false)?;
                 let sweep = Arc::new(self.app.sweep_lifecycles(&cached.session, cached.binding));
-                self.lifecycles().insert(key, Arc::clone(&sweep));
+                let mut lifecycles = self.lifecycles();
+                if load.revision() == revision {
+                    lifecycles.insert(key, Arc::clone(&sweep));
+                }
                 sweep
             }
         };
@@ -3698,6 +3718,63 @@ mod tests {
         }
     }
 
+    /// Counts loads, and runs `during` inside each one so a test can decide
+    /// what else happens while a session is being read.
+    struct WatchedAdapter {
+        inner: CodexAdapter,
+        loads: Arc<std::sync::atomic::AtomicUsize>,
+        during: Box<dyn Fn() + Send + Sync>,
+    }
+
+    impl ct_domain::ports::AgentAdapter for WatchedAdapter {
+        fn agent(&self) -> AgentKind {
+            self.inner.agent()
+        }
+
+        fn roots(&self) -> Vec<String> {
+            self.inner.roots()
+        }
+
+        fn discover(&self) -> ct_domain::ports::PortResult<Vec<SessionDescriptor>> {
+            self.inner.discover()
+        }
+
+        fn load(
+            &self,
+            descriptor: &SessionDescriptor,
+        ) -> ct_domain::ports::PortResult<ct_domain::AgentSession> {
+            self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let loaded = self.inner.load(descriptor);
+            (self.during)();
+            loaded
+        }
+
+        fn reconstruct(
+            &self,
+            session: &ct_domain::AgentSession,
+            turn: TurnNumber,
+            estimator: &dyn ct_domain::ports::TokenEstimator,
+        ) -> ct_domain::ports::PortResult<ct_domain::ports::ReconstructedContext> {
+            self.inner.reconstruct(session, turn, estimator)
+        }
+    }
+
+    fn watched_state(
+        homes: &FixtureHomes,
+        during: impl Fn() + Send + Sync + 'static,
+    ) -> (AppState, Arc<std::sync::atomic::AtomicUsize>) {
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = ContextTrace::new(vec![AgentBinding::new(
+            Box::new(WatchedAdapter {
+                inner: CodexAdapter::with_home(&homes.codex_home),
+                loads: Arc::clone(&loads),
+                during: Box::new(during),
+            }),
+            Box::new(HeuristicEstimator::for_code()),
+        )]);
+        (AppState::from_parts(app, Vec::new()), loads)
+    }
+
     /// Both fixture sessions reported under the same id, one per agent, with
     /// the fixture homes kept alive for the caller to hold.
     fn colliding_id_state() -> (AppState, FixtureHomes, String) {
@@ -4555,6 +4632,55 @@ mod tests {
             state.sessions.try_lock().is_ok(),
             "the raw-file secret scan must not run under the cache lock"
         );
+    }
+
+    #[test]
+    fn requests_for_one_session_at_the_same_moment_load_it_once() {
+        let homes = FixtureHomes::new();
+        let (state, loads) = watched_state(&homes, || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        });
+        let id = session_id(&all_sessions(&state), "codex");
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    start.wait();
+                    state.cached_session(AgentKind::Codex, &id, false).unwrap();
+                });
+            }
+        });
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_load_the_log_changed_under_is_answered_but_not_remembered() {
+        let homes = FixtureHomes::new();
+        let (reading, wait_reading) = std::sync::mpsc::channel();
+        let (resume, wait_resume) = std::sync::mpsc::channel::<()>();
+        let gates = Mutex::new((reading, wait_resume));
+        let (state, loads) = watched_state(&homes, move || {
+            let gates = gates.lock().unwrap();
+            // Closed once the first load is over, so later ones pass through.
+            if gates.0.send(()).is_ok() {
+                let _ = gates.1.recv();
+            }
+        });
+        let id = session_id(&all_sessions(&state), "codex");
+        std::thread::scope(|scope| {
+            let load = scope.spawn(|| state.cached_session(AgentKind::Codex, &id, false).is_ok());
+            wait_reading.recv().unwrap();
+            state.invalidate_session(AgentKind::Codex, &id);
+            resume.send(()).unwrap();
+            assert!(load.join().unwrap(), "the caller still gets its answer");
+        });
+        assert_eq!(state.sessions().len(), 0, "a stale load was remembered");
+
+        drop(wait_reading);
+        state.cached_session(AgentKind::Codex, &id, false).unwrap();
+        state.cached_session(AgentKind::Codex, &id, false).unwrap();
+        assert_eq!(state.sessions().len(), 1);
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]
