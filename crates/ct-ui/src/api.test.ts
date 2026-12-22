@@ -225,6 +225,8 @@ describe('notification IPC contracts', () => {
 
     handlers.get('contexttrace://notification-created')!({ payload: demoNotificationPage.notifications[0] });
     expect(notificationCallback).toHaveBeenCalledOnce();
+    handlers.get('contexttrace://notifications-changed')!({ payload: null });
+    expect(notificationCallback).toHaveBeenCalledTimes(2);
     handlers.get('contexttrace://session-updated')!({ payload: { agent: 'codex', sessionId: 'abc' } });
     expect(sessionCallback).toHaveBeenCalledWith({ agent: 'codex', sessionId: 'abc' });
     expect(() => handlers.get('contexttrace://notification-updated')!({ payload: { id: 'unsafe-partial' } }))

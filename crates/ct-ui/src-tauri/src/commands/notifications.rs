@@ -556,7 +556,7 @@ pub fn send_test_notification(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_notifications(
     before_id: Option<String>,
     limit: Option<usize>,
@@ -597,7 +597,7 @@ pub fn list_notifications(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mark_notifications_read(
     ids: Option<Vec<String>>,
     app: AppHandle,
@@ -608,10 +608,10 @@ pub fn mark_notifications_read(
         .store
         .mark_read(ids.as_deref(), now_ms())
         .map_err(|error| error.to_string())?;
-    emit_updated_records(&app, &state, ids.as_deref())
+    emit_records_changed(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dismiss_notification(
     id: String,
     app: AppHandle,
@@ -624,10 +624,10 @@ pub fn dismiss_notification(
         .store
         .dismiss(id, now_ms())
         .map_err(|error| error.to_string())?;
-    emit_updated_records(&app, &state, Some(&[id]))
+    emit_records_changed(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_notification_history(
     state: tauri::State<'_, NotificationState>,
 ) -> Result<(), String> {
@@ -966,23 +966,11 @@ fn parse_ids(ids: Option<Vec<String>>) -> Result<Option<Vec<u64>>, String> {
     .transpose()
 }
 
-fn emit_updated_records(
-    app: &AppHandle,
-    state: &NotificationState,
-    ids: Option<&[u64]>,
-) -> Result<(), String> {
-    let records = state
-        .store
-        .records(None, usize::MAX)
-        .map_err(|error| error.to_string())?;
-    for record in records
-        .iter()
-        .filter(|record| ids.is_none_or(|ids| ids.contains(&record.id)))
-    {
-        app.emit("contexttrace://notification-updated", record_dto(record))
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+/// Say once that stored records changed. Listeners list the feed again, so an
+/// event per record would only make marking a long feed read slower.
+fn emit_records_changed(app: &AppHandle) -> Result<(), String> {
+    app.emit("contexttrace://notifications-changed", ())
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Serialize, Clone)]

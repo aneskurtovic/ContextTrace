@@ -1602,14 +1602,12 @@ export async function listenForNotificationUpdates(callback: () => void): Promis
     asNotificationRecord(payload);
     callback();
   };
-  const [unlistenCreated, unlistenUpdated] = await Promise.all([
+  const unlisteners = await Promise.all([
     listen<unknown>('contexttrace://notification-created', (event) => notify(event.payload)),
     listen<unknown>('contexttrace://notification-updated', (event) => notify(event.payload)),
+    listen<unknown>('contexttrace://notifications-changed', () => callback()),
   ]);
-  return () => {
-    unlistenCreated();
-    unlistenUpdated();
-  };
+  return () => unlisteners.forEach((unlisten) => unlisten());
 }
 
 export function listenForSessionUpdates(

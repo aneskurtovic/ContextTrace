@@ -51,18 +51,33 @@ struct StoredNotifications {
     next_id: u64,
 }
 
+/// The file's size and modification time, or `None` while there is no file.
+type FileStamp = Option<(u64, SystemTime)>;
+
+/// The state as last read or written, and the file it was read from or
+/// written to.
+struct Held {
+    stamp: FileStamp,
+    state: StoredNotifications,
+}
+
 /// JSON-backed notification state beneath the ContextTrace-owned data root.
+///
+/// The parsed state is kept between calls, because the monitor asks for every
+/// session's checkpoint every few seconds. Another instance of the app may
+/// write the same file, so each call first checks that it is still the one
+/// this state came from.
 #[derive(Clone)]
 pub struct FileNotificationStore {
     root: PathBuf,
-    gate: Arc<Mutex<()>>,
+    held: Arc<Mutex<Option<Held>>>,
 }
 
 impl FileNotificationStore {
     pub fn at(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
-            gate: Arc::new(Mutex::new(())),
+            held: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -70,10 +85,27 @@ impl FileNotificationStore {
         self.root.join(STATE_FILE)
     }
 
-    fn lock(&self) -> MutexGuard<'_, ()> {
-        self.gate
+    fn lock(&self) -> MutexGuard<'_, Option<Held>> {
+        self.held
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The current state, read from disk only if the file is not the one the
+    /// held state belongs to.
+    fn current<'a>(&self, held: &'a mut Option<Held>) -> PortResult<&'a Held> {
+        // Taken before reading: if the file is replaced in between, the state
+        // is held under the older stamp and read again next time.
+        let stamp = file_stamp(&self.state_path())?;
+        let kept = held.take().filter(|held| held.stamp == stamp);
+        let current = match kept {
+            Some(current) => current,
+            None => Held {
+                stamp,
+                state: self.read_unlocked()?,
+            },
+        };
+        Ok(held.insert(current))
     }
 
     fn read_unlocked(&self) -> PortResult<StoredNotifications> {
@@ -112,7 +144,7 @@ impl FileNotificationStore {
         Ok(state)
     }
 
-    fn write_unlocked(&self, state: &StoredNotifications) -> PortResult<()> {
+    fn write_unlocked(&self, state: &StoredNotifications) -> PortResult<FileStamp> {
         fs::create_dir_all(&self.root).map_err(|error| io_error(&self.root, error))?;
         let bytes = serde_json::to_vec_pretty(state)
             .map_err(|error| PortError::Io(format!("serialising notification state: {error}")))?;
@@ -127,25 +159,39 @@ impl FileNotificationStore {
             now_ms(),
         ));
         fs::write(&temporary, bytes).map_err(|error| io_error(&temporary, error))?;
-        fs::rename(&temporary, self.state_path()).map_err(|error| io_error(&temporary, error))
+        // Read before the rename, which keeps it. Afterwards the file at the
+        // final path could already be another instance's.
+        let stamp = file_stamp(&temporary)?;
+        fs::rename(&temporary, self.state_path()).map_err(|error| io_error(&temporary, error))?;
+        Ok(stamp)
     }
 
     fn mutate<T>(
         &self,
         operation: impl FnOnce(&mut StoredNotifications) -> PortResult<T>,
     ) -> PortResult<T> {
-        let _guard = self.lock();
-        let mut state = self.read_unlocked()?;
+        self.mutate_held(&mut self.lock(), operation)
+    }
+
+    fn mutate_held<T>(
+        &self,
+        held: &mut Option<Held>,
+        operation: impl FnOnce(&mut StoredNotifications) -> PortResult<T>,
+    ) -> PortResult<T> {
+        self.current(held)?;
+        // Taken out while it changes: a failure leaves nothing held, so the
+        // next call reads what is really on disk.
+        let mut state = held.take().map(|held| held.state).unwrap_or_default();
         prune_records(&mut state, now_ms());
         let result = operation(&mut state)?;
         prune_records(&mut state, now_ms());
-        self.write_unlocked(&state)?;
+        let stamp = self.write_unlocked(&state)?;
+        *held = Some(Held { stamp, state });
         Ok(result)
     }
 
     pub fn ui_preferences(&self) -> PortResult<NotificationUiPreferences> {
-        let _guard = self.lock();
-        Ok(self.read_unlocked()?.ui)
+        Ok(self.current(&mut self.lock())?.state.ui)
     }
 
     pub fn save_ui_preferences(&self, preferences: NotificationUiPreferences) -> PortResult<()> {
@@ -168,8 +214,7 @@ impl NotificationStore for FileNotificationStore {
     }
 
     fn settings(&self) -> PortResult<NotificationSettings> {
-        let _guard = self.lock();
-        Ok(self.read_unlocked()?.settings)
+        Ok(self.current(&mut self.lock())?.state.settings.clone())
     }
 
     fn save_settings(&self, settings: &NotificationSettings) -> PortResult<()> {
@@ -184,12 +229,13 @@ impl NotificationStore for FileNotificationStore {
         agent: AgentKind,
         session_id: &SessionId,
     ) -> PortResult<Option<SessionNotificationCheckpoint>> {
-        let _guard = self.lock();
         Ok(self
-            .read_unlocked()?
+            .current(&mut self.lock())?
+            .state
             .checkpoints
-            .into_iter()
-            .find(|checkpoint| checkpoint.agent == agent && checkpoint.session_id == *session_id))
+            .iter()
+            .find(|checkpoint| checkpoint.agent == agent && checkpoint.session_id == *session_id)
+            .cloned())
     }
 
     fn save_checkpoint(&self, checkpoint: &SessionNotificationCheckpoint) -> PortResult<()> {
@@ -213,37 +259,43 @@ impl NotificationStore for FileNotificationStore {
     ) -> PortResult<Option<NotificationRecord>> {
         let mut candidate = candidate.clone();
         candidate.dedupe_key = candidate.qualified_dedupe_key();
-        let _guard = self.lock();
-        let mut state = self.read_unlocked()?;
-        if state.dedupe_keys.contains(&candidate.dedupe_key) {
+        let mut held = self.lock();
+        let known = &self.current(&mut held)?.state.dedupe_keys;
+        if known.contains(&candidate.dedupe_key) {
             return Ok(None);
         }
-        let id = state.next_id.saturating_add(1);
-        state.next_id = id;
-        state.dedupe_keys.push(candidate.dedupe_key.clone());
-        let record = NotificationRecord {
-            id,
-            detected_at_ms,
-            catch_up,
-            candidate,
-            read_at_ms: None,
-            dismissed_at_ms: None,
-            os_delivery: OsDeliveryStatus::NotRequested,
-        };
-        state.records.push(record.clone());
-        prune_records(&mut state, now_ms());
-        self.write_unlocked(&state)?;
-        Ok(Some(record))
+        self.mutate_held(&mut held, |state| {
+            let id = state.next_id.saturating_add(1);
+            state.next_id = id;
+            state.dedupe_keys.push(candidate.dedupe_key.clone());
+            let record = NotificationRecord {
+                id,
+                detected_at_ms,
+                catch_up,
+                candidate,
+                read_at_ms: None,
+                dismissed_at_ms: None,
+                os_delivery: OsDeliveryStatus::NotRequested,
+            };
+            state.records.push(record.clone());
+            Ok(Some(record))
+        })
     }
 
     fn records(&self, before_id: Option<u64>, limit: usize) -> PortResult<Vec<NotificationRecord>> {
-        self.mutate(|state| {
-            let mut records = state.records.clone();
-            records.sort_by(|left, right| right.id.cmp(&left.id));
-            records.retain(|record| before_id.is_none_or(|before| record.id < before));
-            records.truncate(limit);
-            Ok(records)
-        })
+        let mut held = self.lock();
+        if needs_pruning(&self.current(&mut held)?.state, now_ms()) {
+            self.mutate_held(&mut held, |_| Ok(()))?;
+        }
+        let mut records: Vec<_> = self
+            .current(&mut held)?
+            .state
+            .records
+            .iter()
+            .filter(|record| before_id.is_none_or(|before| record.id < before))
+            .collect();
+        records.sort_by_key(|record| std::cmp::Reverse(record.id));
+        Ok(records.into_iter().take(limit).cloned().collect())
     }
 
     fn mark_read(&self, ids: Option<&[u64]>, read_at_ms: u64) -> PortResult<()> {
@@ -293,12 +345,32 @@ fn io_error(path: &Path, error: std::io::Error) -> PortError {
     PortError::Io(format!("{}: {error}", path.display()))
 }
 
+fn file_stamp(path: &Path) -> PortResult<FileStamp> {
+    match fs::metadata(path) {
+        Ok(metadata) => {
+            let modified = metadata.modified().map_err(|error| io_error(path, error))?;
+            Ok(Some((metadata.len(), modified)))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_error(path, error)),
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .min(u128::from(u64::MAX)) as u64
+}
+
+fn needs_pruning(state: &StoredNotifications, now_ms: u64) -> bool {
+    let cutoff = now_ms.saturating_sub(RETENTION_MS);
+    state.records.len() > MAX_VISIBLE_RECORDS
+        || state
+            .records
+            .iter()
+            .any(|record| record.detected_at_ms < cutoff)
 }
 
 fn prune_records(state: &mut StoredNotifications, now_ms: u64) {
@@ -538,6 +610,80 @@ mod tests {
             fs::read(&stale).is_ok_and(|bytes| bytes == b"{ truncated"),
             "the stale temp file was reused instead of being left alone"
         );
+    }
+
+    #[test]
+    fn two_stores_on_one_folder_see_each_others_changes() {
+        let scratch = Scratch::new();
+        let ours = FileNotificationStore::at(&scratch.0);
+        let theirs = FileNotificationStore::at(&scratch.0);
+        let now = now_ms();
+        assert!(ours.records(None, 10).unwrap().is_empty());
+        for round in 0..5 {
+            let mine = candidate(&format!("ours-{round}"));
+            let other = candidate(&format!("theirs-{round}"));
+            assert!(ours.insert(&mine, now, false).unwrap().is_some());
+            assert!(theirs.insert(&mine, now, false).unwrap().is_none());
+            assert!(theirs.insert(&other, now, false).unwrap().is_some());
+            assert!(ours.insert(&other, now, false).unwrap().is_none());
+        }
+        assert_eq!(ours.records(None, 20).unwrap().len(), 10);
+        fs::remove_file(ours.state_path()).unwrap();
+        assert!(ours.records(None, 20).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reading_neither_parses_an_unchanged_file_again_nor_writes_it() {
+        let scratch = Scratch::new();
+        let store = FileNotificationStore::at(&scratch.0);
+        let expired = now_ms() - RETENTION_MS - 60_000;
+        store
+            .insert(&candidate("event"), now_ms(), false)
+            .unwrap()
+            .unwrap();
+
+        // Unreadable contents under the same size and time: only a store that
+        // still trusts what it holds can answer, and it must not write either.
+        let path = store.state_path();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let good = fs::read(&path).unwrap();
+        let replace = |bytes: &[u8], time| {
+            fs::write(&path, bytes).unwrap();
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        replace(&vec![b'!'; good.len()], modified);
+        assert_eq!(store.records(None, 10).unwrap().len(), 1);
+        assert!(!store.settings().unwrap().enabled);
+        assert_eq!(fs::read(&path).unwrap(), vec![b'!'; good.len()]);
+        assert!(FileNotificationStore::at(&scratch.0).settings().is_err());
+
+        // Expired records are still removed from disk by a listing.
+        replace(&good, modified + std::time::Duration::from_secs(1));
+        store
+            .mutate(|state| {
+                state.records[0].detected_at_ms = now_ms();
+                Ok(())
+            })
+            .unwrap();
+        let mut state = store.read_unlocked().unwrap();
+        state.records[0].detected_at_ms = expired;
+        store.write_unlocked(&state).unwrap();
+        assert!(store.records(None, 10).unwrap().is_empty());
+        assert!(store.read_unlocked().unwrap().records.is_empty());
+    }
+
+    #[test]
+    fn a_failed_change_leaves_nothing_behind() {
+        let scratch = Scratch::new();
+        let store = FileNotificationStore::at(&scratch.0);
+        store.insert(&candidate("event"), now_ms(), false).unwrap();
+        let failed: PortResult<()> = store.mutate(|state| {
+            state.records.clear();
+            Err(PortError::NotFound("nothing".into()))
+        });
+        assert!(failed.is_err());
+        assert_eq!(store.records(None, 10).unwrap().len(), 1);
     }
 
     #[test]

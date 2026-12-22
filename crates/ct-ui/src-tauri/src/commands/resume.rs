@@ -364,7 +364,8 @@ fn launch(_plan: &ResumePlan, _executable: &Path) -> Result<(), String> {
     Err("Opening a resume terminal is currently supported on Windows and Linux.".into())
 }
 
-#[tauri::command]
+// Off the main thread: resolving the session may read its log.
+#[tauri::command(async)]
 pub fn resume_session(
     state: tauri::State<'_, AppState>,
     agent: String,

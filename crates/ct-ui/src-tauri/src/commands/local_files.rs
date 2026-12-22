@@ -170,7 +170,8 @@ pub enum FileAction {
     Reveal,
 }
 
-#[tauri::command]
+// Off the main thread: resolving the item may have to load its session.
+#[tauri::command(async)]
 pub fn open_context_file(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
