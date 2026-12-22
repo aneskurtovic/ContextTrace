@@ -655,9 +655,6 @@ fn find_secret_assignments(text: &str, found: &mut Vec<SecretMatch>) {
             cursor += 1;
         }
         let name = &text[name_start..cursor];
-        if !secretish_name(name) {
-            continue;
-        }
 
         let mut value_start = cursor;
         while bytes.get(value_start).is_some_and(u8::is_ascii_whitespace) {
@@ -678,6 +675,11 @@ fn find_secret_assignments(text: &str, found: &mut Vec<SecretMatch>) {
         // every enum whose name contains SECRET reports itself, and the first
         // corpus that happens to is this crate's own source.
         if bytes[value_start] == b':' && bytes.get(value_start + 1) == Some(&b':') {
+            continue;
+        }
+        // Splitting a name into words allocates, and most identifiers are not
+        // followed by a separator, so this check comes after the cheap ones.
+        if !secretish_name(name) {
             continue;
         }
         value_start += 1;
@@ -725,6 +727,24 @@ pub(crate) fn secret_member(name: &str, value: &str) -> bool {
 /// every one of them invisible. `KEY` alone is deliberately not enough: it is
 /// too common a word to carry the claim on its own.
 fn secretish_name(name: &str) -> bool {
+    // Every accepting rule below needs one of these inside a single word, so a
+    // name without any is settled before it is split. Splitting allocates, and
+    // this runs on every key and assignment in a session.
+    const REQUIRED: [&[u8]; 6] = [
+        b"KEY",
+        b"TOKEN",
+        b"SECRET",
+        b"PASSWORD",
+        b"PASSPHRASE",
+        b"CREDENTIAL",
+    ];
+    if !REQUIRED.iter().any(|part| {
+        name.as_bytes()
+            .windows(part.len())
+            .any(|window| window.eq_ignore_ascii_case(part))
+    }) {
+        return false;
+    }
     let words = name_words(name);
     let Some(last) = words.last() else {
         return false;
