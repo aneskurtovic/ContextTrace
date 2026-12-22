@@ -1254,6 +1254,21 @@ describe("conversation", () => {
     expect(screen.getByText('Read · a.rs')).toBeTruthy();
   });
 
+  it('keeps an expanded record open when a filter hides the records before it', async () => {
+    const base = { turn: 1, collapsed: false, truncated: false, sidechain: false, error: false, parts: [] };
+    const entries = Array.from({ length: 45 }, (_, index) => index < 44
+      ? { ...base, index, line: index + 1, kind: 'user' as const, label: null, text: `Question ${index}`, chars: 10 }
+      : { ...base, index, line: 45, kind: 'toolResult' as const, label: 'Read', text: 'Result line one\nResult line two', chars: 31, collapsed: true });
+    mockedApi.searchSessions.mockResolvedValue(sessionPage([demoSessions[0]]));
+    mockedApi.getTranscript.mockResolvedValue({ entries, total: 45, offset: 0, hasMore: false });
+    render(<App />);
+    await openView('Conversation');
+    fireEvent.click(await screen.findByRole('button', { name: /^Expand Tool result/ }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Entry type' }), { target: { value: 'toolResult' } });
+    expect(document.querySelectorAll('.transcript-entry')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /^Collapse Tool result/ })).toBeTruthy();
+  });
+
   it("reads a session back with tool results collapsed to their size", async () => {
     mockedApi.searchSessions.mockResolvedValue(sessionPage([demoSessions[0]]));
     render(<App />);

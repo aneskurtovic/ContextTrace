@@ -3166,7 +3166,7 @@ const TranscriptRow = memo(function TranscriptRow({
   partIndex?: number;
   scrollTarget?: boolean;
 }) {
-  const row = useRef<HTMLLIElement | null>(null);
+  const row = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(!entry.collapsed);
   const [full, setFull] = useState<TranscriptEntry | null>(null);
   const [loading, setLoading] = useState(false);
@@ -3220,7 +3220,8 @@ const TranscriptRow = memo(function TranscriptRow({
   }, [highlighted, highlightRequest, expanded, shown.text, loading, scrollTarget]);
 
   return (
-    <li
+    <div
+      role="listitem"
       ref={row}
       className={`transcript-entry ${entry.kind}${entry.error ? " failed" : ""}${highlighted ? " highlighted" : ""}${expanded ? "" : " is-collapsed"}`}
       onClick={expanded ? undefined : (event) => {
@@ -3279,7 +3280,7 @@ const TranscriptRow = memo(function TranscriptRow({
       ) : (
         <p className="transcript-collapsed">{entry.text.split("\n")[0].slice(0, 140) || "—"}</p>
       )}
-    </li>
+    </div>
   );
 });
 
@@ -3297,6 +3298,13 @@ interface TranscriptRowData {
  * make both harder to follow.
  */
 const PAGE_SIZE = 40;
+/**
+ * Records in one block of rows, which the browser skips as a whole while it is
+ * off screen. Tracking thousands of rows one by one costs more than it saves.
+ */
+const RECORDS_PER_BLOCK = 40;
+/** A collapsed row and the gap below it, in pixels, until a block is measured. */
+const ESTIMATED_ROW_HEIGHT = 84;
 /** The most records the backend serves at once. */
 const JUMP_PAGE_SIZE = 200;
 
@@ -3420,7 +3428,19 @@ const TranscriptPanel = memo(function TranscriptPanel({
     });
     return { visibleEntries: visible, highlightedEntryHiddenByFilters: hidden };
   }, [kindFilter, needle, rows, targetLine]);
-  const firstHighlightedRow = targetLine == null ? -1 : visibleEntries.findIndex(({ entry }) => entry.line === targetLine);
+  const firstHighlightedRow = targetLine == null ? undefined : visibleEntries.find(({ entry }) => entry.line === targetLine);
+  const blocks = useMemo(() => {
+    // Grouped by record rather than by position: a row that changed block when
+    // a filter changed would be mounted again and lose its expanded text.
+    const grouped = new Map<number, TranscriptRowData[]>();
+    for (const row of visibleEntries) {
+      const block = Math.floor(row.entry.index / RECORDS_PER_BLOCK);
+      const rows = grouped.get(block);
+      if (rows) rows.push(row);
+      else grouped.set(block, [row]);
+    }
+    return [...grouped];
+  }, [visibleEntries]);
 
   if (loading && !entries.length) return <Spinner label="Reading the conversation…" />;
   if (error && !entries.length) {
@@ -3479,24 +3499,34 @@ const TranscriptPanel = memo(function TranscriptPanel({
             : `${targetDescription} is not available in this conversation. The session may have changed, or the finding may refer to session metadata.`}
         </p>
       )}
-      {visibleEntries.length ? <ol className="transcript-list">
-        {visibleEntries.map(({ entry, partIndex }, position) => {
-          const highlighted = enabled && targetLine != null && entry.line === targetLine;
-          return (
-            <TranscriptRow
-              key={`${entry.index}:${partIndex ?? 'record'}`}
-              entry={entry}
-              agent={session.agent}
-              sessionId={session.id}
-              onTurn={onTurn}
-              highlighted={highlighted}
-              scrollTarget={position === firstHighlightedRow}
-              highlightRequest={highlighted ? highlightRequest : 0}
-              partIndex={partIndex}
-            />
-          );
-        })}
-      </ol> : <p className="empty-inline">No loaded entries match these filters.</p>}
+      {visibleEntries.length ? <div className="transcript-list" role="list">
+        {blocks.map(([block, blockRows]) => (
+          <div
+            key={block}
+            role="presentation"
+            className="transcript-block"
+            style={{ containIntrinsicSize: `auto ${blockRows.length * ESTIMATED_ROW_HEIGHT}px` }}
+          >
+            {blockRows.map((row) => {
+              const { entry, partIndex } = row;
+              const highlighted = enabled && targetLine != null && entry.line === targetLine;
+              return (
+                <TranscriptRow
+                  key={`${entry.index}:${partIndex ?? 'record'}`}
+                  entry={entry}
+                  agent={session.agent}
+                  sessionId={session.id}
+                  onTurn={onTurn}
+                  highlighted={highlighted}
+                  scrollTarget={row === firstHighlightedRow}
+                  highlightRequest={highlighted ? highlightRequest : 0}
+                  partIndex={partIndex}
+                />
+              );
+            })}
+          </div>
+        ))}
+      </div> : <p className="empty-inline">No loaded entries match these filters.</p>}
       {page?.hasMore && (
         <button type="button" className="load-more" onClick={() => loadMore()} disabled={loading}>
           {loading ? "Loading…" : `Load more (${(page.total - entries.length).toLocaleString()})`}
