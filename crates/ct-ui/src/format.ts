@@ -25,17 +25,23 @@ export function formatContextUsage(used: number | null, window: number | null): 
   return `${usedText} / ${window != null && window > 0 ? `${window.toLocaleString()} total` : "window not reported"}`;
 }
 
+// Building a formatter costs far more than using one, and lists format a date per row.
+const clockTime = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
+const monthDay = new Intl.DateTimeFormat([], { month: "short", day: "numeric" });
+
 export function formatActivity(value: string | null): string {
   if (!value) return "Unknown";
   const date = new Date(value);
+  // Intl formatters throw on an invalid date.
+  if (Number.isNaN(date.getTime())) return "Unknown";
   const now = Date.now();
   const days = Math.floor((now - date.getTime()) / 86_400_000);
   if (days <= 0) {
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return clockTime.format(date);
   }
   if (days === 1) return "Yesterday";
   if (days < 7) return `${days} days ago`;
-  return date.toLocaleDateString([], { month: "short", day: "numeric" });
+  return monthDay.format(date);
 }
 
 export function projectName(project: string | null): string {

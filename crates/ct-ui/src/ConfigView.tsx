@@ -48,6 +48,22 @@ type AgentFilter = "all" | Agent;
 type Grouping = "timing" | "scope";
 type EditorMode = "preview" | "source" | "split";
 
+/** How long typing must pause before the Markdown preview is parsed again. */
+const PREVIEW_DELAY_MS = 200;
+
+/** `value` once it stops changing, or at once when `key` changes. */
+function useSettled(value: string, key: string | null, delay: number): string {
+  const [settled, setSettled] = useState({ key, value });
+  if (settled.key !== key) setSettled({ key, value });
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSettled((current) => current.value === value ? current : { key, value });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [delay, key, value]);
+  return settled.key === key ? settled.value : value;
+}
+
 /** Unsaved text for one file, with the disk version it started from. */
 interface Draft {
   text: string;
@@ -622,11 +638,12 @@ export default function ConfigView({ active, request }: { active: boolean; reque
   const templatesHere = templates.filter((template) =>
     shownAgents(template.agent) && (scope === "project") === template.relativePath.startsWith("{project}"));
   const analysis = liveAnalysis ?? open?.doc.analysis ?? null;
+  const previewText = useSettled(text, open?.targetId ?? null, PREVIEW_DELAY_MS);
   const previewHtml = useMemo(
     () => (open?.format === "markdown" && mode !== "source"
-      ? renderMarkdown(text, { stripComments: open.doc.agent === "claude-code" })
+      ? renderMarkdown(previewText, { stripComments: open.doc.agent === "claude-code" })
       : ""),
-    [mode, open, text],
+    [mode, open, previewText],
   );
 
   const projectFilterValue = project ? { kind: "path" as const, path: project } : { kind: "any" as const };

@@ -39,6 +39,18 @@ async function openFile(name: string) {
 }
 
 describe("Config view", () => {
+  it("parses the Markdown preview once typing pauses, not on every change", async () => {
+    render(<ConfigView active request={idle} />);
+    const editor = await openFile("CLAUDE.md");
+    const preview = screen.getByRole("article", { name: "Preview" });
+    const before = preview.innerHTML;
+    fireEvent.change(editor, { target: { value: "# First" } });
+    fireEvent.change(editor, { target: { value: "# Second" } });
+    expect(editor.value).toBe("# Second");
+    expect(preview.innerHTML).toBe(before);
+    expect(await within(preview).findByRole("heading", { name: "Second" })).toBeTruthy();
+  });
+
   it("lists the user's files by load time or by scope", async () => {
     render(<ConfigView active request={idle} />);
     const inventory = within(screen.getByRole("complementary", { name: "Configuration files" }));
