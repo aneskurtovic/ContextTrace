@@ -44,6 +44,24 @@
       "capabilities": ["request-journal", "deferred-tool-bookkeeping", "local-command", "model-fallback"]
     },
     {
+      "path": "tests/fixtures/claude_code/upstream-2.1.332.jsonl",
+      "agent": "claude-code",
+      "surface": "claude-persisted-transcript",
+      "producer_version": "2.1.332",
+      "provenance": "synthetic",
+      "verification": "local-shape-contract",
+      "capabilities": ["scheduled-task-notice"]
+    },
+    {
+      "path": "tests/fixtures/claude_code/upstream-2.1.352.jsonl",
+      "agent": "claude-code",
+      "surface": "claude-persisted-transcript",
+      "producer_version": "2.1.352",
+      "provenance": "synthetic",
+      "verification": "local-shape-contract",
+      "capabilities": ["request-route", "tool-call-start-marker"]
+    },
+    {
       "path": "tests/fixtures/streams/codex-exec-0.172.0.jsonl",
       "agent": "codex",
       "surface": "codex-exec",

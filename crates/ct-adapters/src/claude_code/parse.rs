@@ -352,6 +352,10 @@ fn translate(
                 | "api-request"
                 | "api-request-blob"
                 | "api-request-shape"
+                | "api-request-route"
+                // Marks the start of a tool call and repeats its input. The
+                // assistant record's `tool_use` block already carries it.
+                | "call-started"
                 | "api-request-resumed" => EventKind::SessionEvent {
                     subtype: raw_type.clone(),
                 },
@@ -697,6 +701,8 @@ fn system_kind(v: &Value) -> EventKind {
                 // without adding context weight or an eviction boundary.
                 | "away_summary"
                 | "bridge_status"
+                // The scheduled prompt follows as its own user record.
+                | "scheduled_task_fire"
                 | "model_consent_fallback"
                 | "model_fallback"
                 | "model_refusal_fallback"

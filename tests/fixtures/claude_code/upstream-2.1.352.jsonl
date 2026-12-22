@@ -1,0 +1,6 @@
+{"type":"user","uuid":"user","parentUuid":null,"version":"2.1.352","message":{"role":"user","content":"Please list the fictional files."}}
+{"type":"api-request-route","provider":"synthetic","credential":"none","sessionId":"synthetic-session"}
+{"type":"assistant","uuid":"call","parentUuid":"user","requestId":"first","message":{"id":"msg-1","model":"synthetic-model","role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"command":"ls fictional"}}],"usage":{"input_tokens":100,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":10}}}
+{"type":"call-started","sessionId":"synthetic-session","timestamp":"2026-12-22T00:00:00.000Z","toolUseId":"tool-1","name":"Bash","input":{"command":"ls fictional"},"promptUuid":"user","lastRowUuid":"call"}
+{"type":"user","uuid":"result","parentUuid":"call","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":"example.txt"}]}}
+{"type":"assistant","uuid":"answer","parentUuid":"result","requestId":"second","message":{"id":"msg-2","model":"synthetic-model","role":"assistant","content":[{"type":"text","text":"Done"}],"usage":{"input_tokens":130,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":5}}}

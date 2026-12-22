@@ -119,6 +119,23 @@ with zero unrecognised records and zero unreadable files. The active local
 corpus grew by one Codex session between runs. This is local development
 evidence.
 
+### Claude record types added on 2026-12-22
+
+This is a targeted addition, not a full review. A local corpus of 226 Codex
+and Claude session files contained three unrecognised Claude record types,
+which are now recognized as metadata outside model context:
+
+- `api-request-route`, seen from 2.1.345 through 2.1.354, names the provider
+  and credential kind used for a request.
+- `call-started`, seen from 2.1.350 through 2.1.354, marks the start of a tool
+  call. It repeats the input held by the matching `tool_use` block, so counting
+  it would count that input twice.
+- `system/scheduled_task_fire`, seen once in 2.1.332, reports that a scheduled
+  task ran. The prompt it names follows as its own user record.
+
+The `upstream-2.1.332.jsonl` and `upstream-2.1.352.jsonl` fixtures are
+synthetic.
+
 ## Configuration loading rules
 
 The Config view and `ct config` read configuration files, not session logs,

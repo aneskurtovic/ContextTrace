@@ -196,6 +196,72 @@ fn claude_command_and_request_records_preserve_prompt_membership() {
 }
 
 #[test]
+fn claude_request_route_and_call_started_records_add_no_context() {
+    let adapter = ClaudeCodeAdapter::new();
+    let session = adapter
+        .load(&descriptor(
+            fixture("claude_code", "upstream-2.1.352.jsonl"),
+            AgentKind::ClaudeCode,
+            "fixture-352",
+        ))
+        .unwrap();
+    assert_eq!(session.unrecognised_total(), 0);
+    assert_eq!(session.turn_count(), 2);
+    for raw_type in ["api-request-route", "call-started"] {
+        assert!(session
+            .events()
+            .iter()
+            .any(|event| event.raw_type == raw_type
+                && matches!(&event.kind, EventKind::SessionEvent { subtype } if subtype == raw_type)));
+    }
+
+    // `call-started` copies the input of a tool call the transcript already
+    // holds, so only the assistant record may contribute it.
+    let context = adapter
+        .reconstruct(
+            &session,
+            TurnNumber::new(2).unwrap(),
+            &HeuristicEstimator::for_code(),
+        )
+        .unwrap();
+    let lines: Vec<_> = context
+        .items
+        .iter()
+        .filter_map(|item| item.provenance.source.map(|source| source.line_no))
+        .collect();
+    assert_eq!(lines, [1, 3, 5]);
+}
+
+#[test]
+fn claude_scheduled_task_fire_leaves_the_prompt_to_the_user_record() {
+    let adapter = ClaudeCodeAdapter::new();
+    let session = adapter
+        .load(&descriptor(
+            fixture("claude_code", "upstream-2.1.332.jsonl"),
+            AgentKind::ClaudeCode,
+            "fixture-332",
+        ))
+        .unwrap();
+    assert_eq!(session.unrecognised_total(), 0);
+    assert!(
+        matches!(&session.events()[1].kind, EventKind::SessionEvent { subtype }
+        if subtype == "scheduled_task_fire")
+    );
+
+    // The scheduled prompt follows as a user record, so the fire notice must
+    // not contribute its own copy.
+    let context = adapter
+        .reconstruct(&session, TurnNumber::FIRST, &HeuristicEstimator::for_code())
+        .unwrap();
+    let lines: Vec<_> = context
+        .items
+        .iter()
+        .filter_map(|item| item.provenance.source.map(|source| source.line_no))
+        .collect();
+    assert_eq!(lines, [1, 3]);
+}
+
+#[test]
 fn opaque_context_compaction_keeps_history_until_a_recorded_replacement_boundary() {
     let path = std::env::temp_dir().join(format!(
         "ct-context-compaction-{}.jsonl",

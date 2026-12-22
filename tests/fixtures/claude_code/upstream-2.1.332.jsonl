@@ -1,0 +1,4 @@
+{"type":"user","uuid":"user","parentUuid":null,"version":"2.1.332","message":{"role":"user","content":"Please schedule a fictional check."}}
+{"type":"system","subtype":"scheduled_task_fire","uuid":"fire","parentUuid":"user","isMeta":false,"version":"2.1.332","timestamp":"2026-11-30T00:00:00.000Z","content":"Running scheduled task","taskId":"task-1","cron":"0 9 * * *","prompt":"Run the fictional check.","taskKind":"loop","cronKind":"cron"}
+{"type":"user","uuid":"prompt","parentUuid":"fire","isMeta":true,"message":{"role":"user","content":"Run the fictional check."}}
+{"type":"assistant","uuid":"answer","parentUuid":"prompt","requestId":"first","message":{"id":"msg-1","model":"synthetic-model","role":"assistant","content":[{"type":"text","text":"Done"}],"usage":{"input_tokens":120,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":5}}}
