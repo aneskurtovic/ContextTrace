@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter};
 
@@ -145,6 +146,8 @@ pub struct AppState {
     sessions: Mutex<BoundedCache<SessionKey, Arc<CachedSession>>>,
     lifecycles: Mutex<BoundedCache<SessionKey, Arc<LifecycleSweep>>>,
     loads: loads::SessionLoads,
+    /// Counts content searches, so an older one can tell it was superseded.
+    searches: AtomicU64,
     /// The last corpus sweep, beside the corpus it was computed from.
     ///
     /// One entry, not a bounded cache: there is exactly one local corpus, and
@@ -217,6 +220,7 @@ impl AppState {
             sessions: Mutex::new(BoundedCache::new(SESSION_CACHE_CAPACITY)),
             lifecycles: Mutex::new(BoundedCache::new(LIFECYCLE_CACHE_CAPACITY)),
             loads: loads::SessionLoads::default(),
+            searches: AtomicU64::new(0),
             corpus: Mutex::new(None),
             corpus_sweep: Mutex::new(()),
         }
@@ -506,6 +510,10 @@ impl AppState {
         })
     }
 
+    /// Search the text of every log, newest session first.
+    ///
+    /// A search reads the whole corpus and the palette starts one per typed
+    /// query, so a newer search stops an older one, whose answer nobody shows.
     fn search_memory(
         &self,
         agent: Option<String>,
@@ -535,7 +543,12 @@ impl AppState {
         };
         let cap = limit.unwrap_or(50).clamp(1, 200);
         let mut hits = Vec::new();
+        let search = self.searches.fetch_add(1, Ordering::AcqRel) + 1;
+        let superseded = || self.searches.load(Ordering::Acquire) != search;
         for descriptor in descriptors {
+            if superseded() {
+                break;
+            }
             if hits.len() >= cap {
                 break;
             }
@@ -543,22 +556,16 @@ impl AppState {
                 continue;
             };
             let lowered = body.to_lowercase();
+            let mut turns = None;
             for (index, (line, line_text)) in body.lines().zip(lowered.lines()).enumerate() {
                 if !line_text.contains(&needle) {
                     continue;
                 }
                 let preview = redact_preview(line, 180);
-                let turn = self
-                    .cached_session(descriptor.agent, descriptor.id.as_str(), false)
-                    .ok()
-                    .and_then(|cached| {
-                        cached
-                            .session
-                            .events()
-                            .iter()
-                            .find(|event| event.source.line_no == (index + 1) as u32)
-                            .and_then(|event| event.turn.map(|value| value.get()))
-                    });
+                let turn = turns
+                    .get_or_insert_with(|| self.turns_by_line(&descriptor))
+                    .get(&((index + 1) as u32))
+                    .copied();
                 hits.push(MemoryHit {
                     session_id: descriptor.id.to_string(),
                     agent: descriptor.agent.to_string(),
@@ -572,7 +579,40 @@ impl AppState {
                 }
             }
         }
+        if superseded() {
+            return Err("a newer search replaced this one".into());
+        }
         Ok(hits)
+    }
+
+    /// The turn each log line belongs to, for labelling search hits.
+    ///
+    /// Hits can span dozens of sessions, so this neither measures them nor
+    /// lets them push the sessions someone has open out of the cache.
+    fn turns_by_line(&self, descriptor: &SessionDescriptor) -> HashMap<u32, u32> {
+        let index = |session: &ct_domain::AgentSession| {
+            let mut turns = HashMap::new();
+            for event in session.events() {
+                // The first event of a line speaks for it, turn or no turn.
+                turns
+                    .entry(event.source.line_no)
+                    .or_insert(event.turn.map(|turn| turn.get()));
+            }
+            turns
+                .into_iter()
+                .filter_map(|(line, turn)| Some((line, turn?)))
+                .collect()
+        };
+        let key = (descriptor.agent, descriptor.id.to_string());
+        let open = self.sessions().entries.get(&key).cloned();
+        match open {
+            Some(cached) => index(&cached.session),
+            None => self
+                .app
+                .load_described(descriptor)
+                .map(|session| index(&session))
+                .unwrap_or_default(),
+        }
     }
 
     fn inspect_session(&self, agent: AgentKind, id: &str) -> Result<SessionDetail, String> {
@@ -4681,6 +4721,53 @@ mod tests {
         state.cached_session(AgentKind::Codex, &id, false).unwrap();
         assert_eq!(state.sessions().len(), 1);
         assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_content_search_labels_turns_without_keeping_the_sessions() {
+        let homes = FixtureHomes::new();
+        let state = homes.state();
+        let sessions = all_sessions(&state);
+        let hits = state.search_memory(None, "type".into(), Some(200)).unwrap();
+        assert_eq!(state.sessions().len(), 0);
+        assert!(hits.iter().any(|hit| hit.turn.is_some()));
+        for (agent, name) in [
+            (AgentKind::ClaudeCode, "claude-code"),
+            (AgentKind::Codex, "codex"),
+        ] {
+            let id = session_id(&sessions, name);
+            let cached = state.cached_session(agent, &id, false).unwrap();
+            for hit in hits.iter().filter(|hit| hit.agent == name) {
+                let event = cached
+                    .session
+                    .events()
+                    .iter()
+                    .find(|event| event.source.line_no as usize == hit.line);
+                let turn = event.and_then(|event| event.turn).map(|turn| turn.get());
+                assert_eq!(hit.turn, turn, "{name} line {}", hit.line);
+            }
+        }
+    }
+
+    #[test]
+    fn a_newer_content_search_stops_the_older_one() {
+        let homes = FixtureHomes::new();
+        let (reading, wait_reading) = std::sync::mpsc::channel();
+        let (resume, wait_resume) = std::sync::mpsc::channel::<()>();
+        let gates = Mutex::new((reading, wait_resume));
+        let (state, _) = watched_state(&homes, move || {
+            let gates = gates.lock().unwrap();
+            gates.0.send(()).unwrap();
+            gates.1.recv().unwrap();
+        });
+        std::thread::scope(|scope| {
+            let older = scope.spawn(|| state.search_memory(None, "type".into(), None).is_err());
+            wait_reading.recv().unwrap();
+            let newer = state.search_memory(None, "in no log at all".into(), None);
+            assert!(newer.unwrap().is_empty());
+            resume.send(()).unwrap();
+            assert!(older.join().unwrap());
+        });
     }
 
     #[test]

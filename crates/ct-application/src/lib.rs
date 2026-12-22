@@ -528,6 +528,16 @@ impl ContextTrace {
         )?)
     }
 
+    /// Parse a session a listing already returned, without resolving it again.
+    pub fn load_described(&self, descriptor: &SessionDescriptor) -> Result<AgentSession, AppError> {
+        let binding = self
+            .bindings
+            .iter()
+            .find(|binding| binding.adapter.agent() == descriptor.agent)
+            .ok_or_else(|| AppError::SessionNotFound(descriptor.id.to_string()))?;
+        Ok(binding.adapter.load(descriptor)?)
+    }
+
     fn parse(
         &self,
         resolved: ResolvedSession,
