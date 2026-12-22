@@ -188,11 +188,9 @@ fn display_command(
 ) -> String {
     if windows {
         let mut invocation = format!("& {} {}", display_string(executable), arguments(agent, id));
-        if agent == AgentKind::Codex {
-            if directory.is_some() {
-                // See `terminal_command`: the folder is set just before this.
-                invocation.push_str(" --cd .");
-            }
+        if agent == AgentKind::Codex && directory.is_some() {
+            // See `terminal_command`: the folder is set just before this.
+            invocation.push_str(" --cd .");
         }
         match directory {
             Some(path) => format!(
