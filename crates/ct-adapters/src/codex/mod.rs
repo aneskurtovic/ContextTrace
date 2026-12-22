@@ -24,6 +24,7 @@ mod exact;
 mod parse;
 mod reconstruct;
 
+use crate::descriptors::DescriptorCache;
 use crate::home_dir;
 use crate::walk::{find_files, has_extension};
 use ct_domain::ports::{
@@ -39,6 +40,7 @@ use std::path::{Path, PathBuf};
 pub struct CodexAdapter {
     /// The `.codex` directory. Honours `CODEX_HOME`, as Codex itself does.
     home: Option<PathBuf>,
+    described: DescriptorCache,
 }
 
 impl CodexAdapter {
@@ -46,7 +48,10 @@ impl CodexAdapter {
         let home = std::env::var_os("CODEX_HOME")
             .map(PathBuf::from)
             .or_else(|| home_dir().map(|h| h.join(".codex")));
-        Self { home }
+        Self {
+            home,
+            described: DescriptorCache::default(),
+        }
     }
 
     /// Point the adapter at an explicit directory. Used by fixture tests, which
@@ -54,6 +59,7 @@ impl CodexAdapter {
     pub fn with_home(home: impl Into<PathBuf>) -> Self {
         Self {
             home: Some(home.into()),
+            described: DescriptorCache::default(),
         }
     }
 
@@ -90,15 +96,12 @@ impl AgentAdapter for CodexAdapter {
     }
 
     fn discover(&self) -> PortResult<Vec<SessionDescriptor>> {
-        let mut out = Vec::new();
-        for dir in self.session_dirs() {
-            for path in find_files(&dir, |p| has_extension(p, "jsonl")) {
-                // One unreadable file must not hide every other session.
-                if let Ok(descriptor) = describe(&path) {
-                    out.push(descriptor);
-                }
-            }
-        }
+        let paths = self
+            .session_dirs()
+            .iter()
+            .flat_map(|dir| find_files(dir, |p| has_extension(p, "jsonl")))
+            .collect();
+        let mut out = self.described.describe_all(paths, describe);
         out.sort_by(|a, b| b.started_at.cmp(&a.started_at));
         Ok(out)
     }

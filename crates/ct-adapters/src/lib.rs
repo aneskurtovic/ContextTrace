@@ -33,6 +33,7 @@ pub mod archive;
 pub mod claude_code;
 pub mod codex;
 pub mod config;
+mod descriptors;
 mod fingerprint;
 pub mod instruction_files;
 pub mod jsonl;
