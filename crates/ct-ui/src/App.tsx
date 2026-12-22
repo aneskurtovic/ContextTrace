@@ -3296,6 +3296,10 @@ interface TranscriptRowData {
  * pieces of state through a component that already takes fifty props would
  * make both harder to follow.
  */
+const PAGE_SIZE = 40;
+/** The most records the backend serves at once. */
+const JUMP_PAGE_SIZE = 200;
+
 const TranscriptPanel = memo(function TranscriptPanel({
   session,
   modelUsage,
@@ -3347,10 +3351,10 @@ const TranscriptPanel = memo(function TranscriptPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, entries.length, key, page, retryGeneration]);
 
-  const loadMore = () => {
+  const loadMore = (limit = PAGE_SIZE) => {
     if (!page?.hasMore || loading) return;
     setLoading(true);
-    api.getTranscript(session.agent, session.id, entries.length)
+    api.getTranscript(session.agent, session.id, entries.length, limit)
       .then((next) => {
         setPage(next);
         setEntries((current) => [...current, ...next.entries]);
@@ -3386,7 +3390,8 @@ const TranscriptPanel = memo(function TranscriptPanel({
     targetLine != null && entries.some((entry) => entry.line === targetLine);
   useEffect(() => {
     if (!enabled || !highlightRequested || highlightLoaded || loading || error || !page?.hasMore) return;
-    loadMore();
+    // Every page redraws the list, so reach a distant record in few of them.
+    loadMore(JUMP_PAGE_SIZE);
     // loadMore is redefined on every render; depending on it would loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, error, highlightRequested, highlightTurn, targetLine, highlightLoaded, loading, page?.hasMore]);
@@ -3493,7 +3498,7 @@ const TranscriptPanel = memo(function TranscriptPanel({
         })}
       </ol> : <p className="empty-inline">No loaded entries match these filters.</p>}
       {page?.hasMore && (
-        <button type="button" className="load-more" onClick={loadMore} disabled={loading}>
+        <button type="button" className="load-more" onClick={() => loadMore()} disabled={loading}>
           {loading ? "Loading…" : `Load more (${(page.total - entries.length).toLocaleString()})`}
         </button>
       )}

@@ -1248,7 +1248,7 @@ describe("conversation", () => {
     expect(screen.getAllByText('Actual user request')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Load more (1)' }));
     expect(await screen.findByText('Next record')).toBeTruthy();
-    expect(mockedApi.getTranscript).toHaveBeenLastCalledWith('codex', demoSessions[0].id, 1);
+    expect(mockedApi.getTranscript).toHaveBeenLastCalledWith('codex', demoSessions[0].id, 1, 40);
     fireEvent.change(screen.getByRole('combobox', { name: 'Entry type' }), { target: { value: 'toolCall' } });
     expect(document.querySelectorAll('.transcript-entry')).toHaveLength(1);
     expect(screen.getByText('Read · a.rs')).toBeTruthy();
@@ -1492,7 +1492,7 @@ describe('notifications', () => {
     fireEvent.click((await screen.findByRole('dialog', { name: 'Notifications' })).querySelector('.notification-card')!);
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Conversation' }).getAttribute('aria-selected')).toBe('true'));
     await waitFor(() => expect(screen.getByText('turn-linked notification record').closest('.transcript-entry')?.classList.contains('highlighted')).toBe(true));
-    expect(mockedApi.getTranscript).toHaveBeenCalledWith('codex', demoSessions[0].id, 1);
+    expect(mockedApi.getTranscript).toHaveBeenCalledWith('codex', demoSessions[0].id, 1, 200);
   });
 
   it('contains keyboard focus in the drawer and restores it to the opener', async () => {
