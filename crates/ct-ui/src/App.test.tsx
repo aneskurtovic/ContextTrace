@@ -1123,6 +1123,34 @@ describe("corpus overview", () => {
 });
 
 describe("conversation", () => {
+  it('leaves loaded rows alone when something else on screen changes', async () => {
+    const base = demoTranscript(0, 1).entries[0];
+    let rowReads = 0;
+    let partReads = 0;
+    // Every render of a row reads `collapsed`; building a part's row reads the part.
+    const plain = Object.defineProperty({ ...base, index: 0, line: 10, text: 'Plain record', parts: [] }, 'collapsed', {
+      enumerable: true, get: () => { rowReads += 1; return false; },
+    });
+    const part = Object.defineProperty({ kind: 'user' as const, label: null, truncated: false, chars: 11, error: false, collapsed: false, text: '' }, 'text', {
+      enumerable: true, get: () => { partReads += 1; return 'Part record'; },
+    });
+    mockedApi.searchSessions.mockResolvedValue(sessionPage([demoSessions[0]]));
+    mockedApi.getTranscript.mockImplementation(async (_agent, _id, offset) => offset === 0
+      ? { entries: [plain, { ...base, index: 1, line: 11, parts: [part] }], total: 3, offset: 0, hasMore: true }
+      : { entries: [{ ...base, index: 2, line: 12, text: 'Next record', parts: [] }], total: 3, offset: 2, hasMore: false });
+    render(<App />);
+    await openView('Conversation');
+    expect(await screen.findByText('Plain record')).toBeTruthy();
+    expect(screen.getByText('Part record')).toBeTruthy();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const before = { rowReads, partReads };
+
+    fireEvent.change(screen.getByLabelText('Search sessions and projects'), { target: { value: 'a' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Load more (1)' }));
+    expect(await screen.findByText('Next record')).toBeTruthy();
+    expect({ rowReads, partReads }).toEqual(before);
+  });
+
   it('identifies an unavailable source instead of presenting its preview as a complete message', async () => {
     mockedApi.searchSessions.mockResolvedValue(sessionPage([demoSessions[0]]));
     const page = demoTranscript(0, 1);

@@ -1,9 +1,11 @@
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -3119,10 +3121,28 @@ function scrollingParent(node: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** A collapsed record can open without loading its full text in the page response. */
-function TranscriptRow({
+/** Frames spent re-aligning a jump target while rows around it take their real size. */
+const HIGHLIGHT_SETTLE_FRAMES = 6;
+
+/** `callback` behind an identity that never changes, for memoized children. */
+function useStableCallback<Args extends unknown[]>(callback: (...args: Args) => void): (...args: Args) => void {
+  const latest = useRef(callback);
+  useLayoutEffect(() => {
+    latest.current = callback;
+  });
+  return useCallback((...args: Args) => latest.current(...args), []);
+}
+
+/**
+ * A collapsed record can open without loading its full text in the page response.
+ *
+ * Memoized because a long conversation holds thousands of these: every prop
+ * must keep its identity while the row it describes is unchanged.
+ */
+const TranscriptRow = memo(function TranscriptRow({
   entry,
-  session,
+  agent,
+  sessionId,
   onTurn,
   highlighted,
   highlightRequest,
@@ -3130,7 +3150,8 @@ function TranscriptRow({
   scrollTarget = true,
 }: {
   entry: TranscriptEntry;
-  session: SessionSummary;
+  agent: Agent;
+  sessionId: string;
   onTurn: (turn: number, line?: number) => void;
   highlighted: boolean;
   highlightRequest: number;
@@ -3149,7 +3170,7 @@ function TranscriptRow({
   useEffect(() => {
     if (!needsFetch) return;
     setLoading(true);
-    api.getTranscriptEntry(session.agent, session.id, entry.index)
+    api.getTranscriptEntry(agent, sessionId, entry.index)
       .then((record) => {
         const part = partIndex == null ? null : record.parts?.[partIndex];
         if (partIndex != null && !part) throw new Error("This record changed. Reload the conversation.");
@@ -3157,7 +3178,7 @@ function TranscriptRow({
       })
       .catch((problem: unknown) => setLoadError(errorMessage(problem)))
       .finally(() => setLoading(false));
-  }, [needsFetch, session.agent, session.id, entry.index, partIndex]);
+  }, [needsFetch, agent, sessionId, entry.index, partIndex]);
 
   // A notification names one record, and that record is usually collapsed and
   // a long way down the conversation. Opening it and bringing it into view is
@@ -3175,12 +3196,19 @@ function TranscriptRow({
     const node = row.current;
     const pane = node && scrollingParent(node);
     if (!node || !pane) return;
-    const nodeBox = node.getBoundingClientRect();
-    const paneBox = pane.getBoundingClientRect();
-    pane.scrollBy?.({
-      top: nodeBox.top - paneBox.top - 12,
-      behavior: "instant",
+    const align = () => {
+      const top = node.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
+      if (Math.abs(top) >= 1) pane.scrollBy?.({ top, behavior: "instant" });
+    };
+    align();
+    // Rows that were never on screen have an estimated height, and get their
+    // real one only as the jump brings them near.
+    let remaining = HIGHLIGHT_SETTLE_FRAMES;
+    let frame = requestAnimationFrame(function settle() {
+      align();
+      if (--remaining > 0) frame = requestAnimationFrame(settle);
     });
+    return () => cancelAnimationFrame(frame);
   }, [highlighted, highlightRequest, expanded, shown.text, loading, scrollTarget]);
 
   return (
@@ -3245,6 +3273,11 @@ function TranscriptRow({
       )}
     </li>
   );
+});
+
+interface TranscriptRowData {
+  entry: TranscriptEntry;
+  partIndex: number | undefined;
 }
 
 /**
@@ -3255,7 +3288,7 @@ function TranscriptRow({
  * pieces of state through a component that already takes fifty props would
  * make both harder to follow.
  */
-function TranscriptPanel({
+const TranscriptPanel = memo(function TranscriptPanel({
   session,
   modelUsage,
   unattributedModelTurns,
@@ -3351,19 +3384,30 @@ function TranscriptPanel({
   }, [enabled, error, highlightRequested, highlightTurn, targetLine, highlightLoaded, loading, page?.hasMore]);
 
   const needle = searchText.trim().toLocaleLowerCase();
-  const matchesTranscriptFilters = (entry: TranscriptEntry) =>
-    (kindFilter === "all" || entry.kind === kindFilter) &&
-    (!needle || `${entry.label ?? ""}\n${entry.text}`.toLocaleLowerCase().includes(needle));
-  const rows = entries.flatMap<{ entry: TranscriptEntry; partIndex: number | undefined }>((entry) => entry.parts?.length
-    ? entry.parts.map((part, partIndex) => ({ entry: { ...entry, ...part }, partIndex }))
-    : [{ entry, partIndex: undefined }]);
-  const highlightedEntryHiddenByFilters = targetLine != null && rows.some(
-    ({ entry }) => entry.line === targetLine && !matchesTranscriptFilters(entry),
-  );
-  const visibleEntries = rows.filter(({ entry }) =>
-    matchesTranscriptFilters(entry) || entry.line === targetLine,
-  );
-  const firstHighlightedRow = visibleEntries.findIndex(({ entry }) => entry.line === targetLine);
+  const partRows = useRef(new WeakMap<TranscriptEntry, TranscriptRowData[]>());
+  const rows = useMemo(() => entries.flatMap((entry) => {
+    // A part's row object is new; keep it with its record so that loading
+    // another page does not re-render the rows already on screen.
+    const known = partRows.current.get(entry);
+    if (known) return known;
+    const made: TranscriptRowData[] = entry.parts?.length
+      ? entry.parts.map((part, partIndex) => ({ entry: { ...entry, ...part }, partIndex }))
+      : [{ entry, partIndex: undefined }];
+    partRows.current.set(entry, made);
+    return made;
+  }), [entries]);
+  const { visibleEntries, highlightedEntryHiddenByFilters } = useMemo(() => {
+    let hidden = false;
+    const visible = rows.filter(({ entry }) => {
+      const matches = (kindFilter === "all" || entry.kind === kindFilter) &&
+        (!needle || `${entry.label ?? ""}\n${entry.text}`.toLocaleLowerCase().includes(needle));
+      const linked = targetLine != null && entry.line === targetLine;
+      if (linked && !matches) hidden = true;
+      return matches || linked;
+    });
+    return { visibleEntries: visible, highlightedEntryHiddenByFilters: hidden };
+  }, [kindFilter, needle, rows, targetLine]);
+  const firstHighlightedRow = targetLine == null ? -1 : visibleEntries.findIndex(({ entry }) => entry.line === targetLine);
 
   if (loading && !entries.length) return <Spinner label="Reading the conversation…" />;
   if (error && !entries.length) {
@@ -3423,18 +3467,22 @@ function TranscriptPanel({
         </p>
       )}
       {visibleEntries.length ? <ol className="transcript-list">
-        {visibleEntries.map(({ entry, partIndex }, position) => (
-          <TranscriptRow
-            key={`${entry.index}:${partIndex ?? 'record'}`}
-            entry={entry}
-            session={session}
-            onTurn={onTurn}
-            highlighted={enabled && targetLine != null && entry.line === targetLine}
-            scrollTarget={position === firstHighlightedRow}
-            highlightRequest={highlightRequest}
-            partIndex={partIndex}
-          />
-        ))}
+        {visibleEntries.map(({ entry, partIndex }, position) => {
+          const highlighted = enabled && targetLine != null && entry.line === targetLine;
+          return (
+            <TranscriptRow
+              key={`${entry.index}:${partIndex ?? 'record'}`}
+              entry={entry}
+              agent={session.agent}
+              sessionId={session.id}
+              onTurn={onTurn}
+              highlighted={highlighted}
+              scrollTarget={position === firstHighlightedRow}
+              highlightRequest={highlighted ? highlightRequest : 0}
+              partIndex={partIndex}
+            />
+          );
+        })}
       </ol> : <p className="empty-inline">No loaded entries match these filters.</p>}
       {page?.hasMore && (
         <button type="button" className="load-more" onClick={loadMore} disabled={loading}>
@@ -3443,7 +3491,7 @@ function TranscriptPanel({
       )}
     </section>
   );
-}
+});
 
 /** Keep a small, in-memory LRU of visited chats so tab changes and recent
  * session switches do not discard pages, expanded records, or reading position.
@@ -3468,6 +3516,7 @@ function TranscriptCache({
   highlightRequest: number;
 }) {
   const [visits, setVisits] = useState<TranscriptVisit[]>([]);
+  const openTurn = useStableCallback(onTurn);
   useEffect(() => {
     if (!enabled || !session) return;
     const visit: TranscriptVisit = { session, modelUsage, unattributedModelTurns };
@@ -3490,10 +3539,10 @@ function TranscriptCache({
               modelUsage={visit.modelUsage}
               unattributedModelTurns={visit.unattributedModelTurns}
               enabled={enabled && isCurrent}
-              onTurn={onTurn}
+              onTurn={openTurn}
               highlightLine={isCurrent ? highlightLine : null}
               highlightTurn={isCurrent ? highlightTurn : null}
-              highlightRequest={highlightRequest}
+              highlightRequest={isCurrent ? highlightRequest : 0}
             />
           </div>
         );
