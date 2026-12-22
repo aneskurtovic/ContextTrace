@@ -69,7 +69,7 @@ desktop Config view, and only through this sequence:
    text in its format and blocks saving a JSON or TOML file that does not
    parse. It lists changes that can run code or widen permissions (hooks,
    allow rules, MCP servers, sandbox and approval settings), which the user
-   confirms explicitly. It also warns about credential-shaped values on added
+   accepts with a separate **Allow and save** button. It also warns about credential-shaped values on added
    lines, reporting the kind and line but never the value. Secret findings
    warn and never block.
 4. **A snapshot is kept before any write.** The bytes about to be replaced, or

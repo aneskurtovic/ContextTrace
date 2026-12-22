@@ -99,53 +99,58 @@ plain text. For an unavailable file, the recorded path can still be copied.
 ## Inspecting and editing agent configuration
 
 Select **Config** in the sidebar to see the Claude Code and Codex configuration
-files on this machine. **Global** lists your own files (`~/.claude`,
-`~/.codex`, `~/.agents`), plus managed policy and app state, which are shown
-read-only. **Project** lists one folder's files and the parent folders the
-agents also read. Choose a project you have sessions for, or **Browse…** to any
-local folder. When a project has instruction files in subfolders, a folder
-selector shows what an agent loads when started in one of them. You can also
-open Config from **Session details** (**Config for this folder**), from an
-instruction-file item in **Context** (**Open in Config**), or from the command
-palette.
+files on this machine. Switch between **Claude Code** and **Codex** at the top.
+Choose a project to see its files together with your own (`~/.claude`,
+`~/.codex`, `~/.agents`), or choose **No project, only my files**. **Choose
+another folder…** opens any local folder. You can also open Config from
+**Session details** (**Config for this folder**), from an instruction-file item
+in **Context** (**Open in Config**), or from the command palette.
 
-- The file list groups files by when they load (at startup, by name and
-  description only, when matching files are touched, in a subfolder, or on
-  demand) or by scope. A location an agent would read that has no file yet
-  offers **Create**. **New file…** starts a skill, rule or instruction file from
-  a template.
-- **What loads** shows each agent's stack for the folder, in order: imported
-  files nested under the file that imports them, and files that are cut,
-  dropped or shadowed. Findings and applied settings (permissions, hooks and
-  MCP servers) follow. Where recent sessions recorded loading a file, that
-  evidence is shown too; see [what evidence can show](methodology.md#configuration-estimates-and-evidence).
-- The budget strip shows estimated startup tokens for each agent and the size
-  limits the agent enforces, such as Codex's `project_doc_max_bytes`.
-- The header names the documentation the loading rules follow and the installed
-  CLI versions. A newer CLI may load files differently.
+- **Overview** shows about how many tokens the agent reads before your first
+  message, and what it reads, in order. Imported files sit under the file that
+  imports them. When a project has instruction files in subfolders, you can
+  choose the subfolder the agent starts in. Files that are cut, dropped or
+  skipped are called out. If Claude Code skips `AGENTS.md` because the folder
+  also has a `CLAUDE.md`, **Add the line** prepares the import as an unsaved
+  edit. Size limits, the settings in effect, installed CLI versions and the
+  documentation the loading rules follow are folded below. A newer CLI may load
+  files differently.
+- The file list names each file and says where it applies. **View** groups
+  files by type, where they apply or when they are read, sorts them by reading
+  order, name or tokens, and chooses what each row shows. These choices are
+  remembered. **Find a file** searches names and paths, including files the list
+  leaves out. A file the agent would read that does not exist yet offers
+  **Create**.
+- **All files** is a table you can sort by any column and filter by type.
+- **New file** starts a skill, rule or other file from a template.
 
-Markdown files open in a split editor and preview. The preview hides HTML
-comments for Claude Code, which strips them before loading, and never shows
-raw HTML or fetches images. YAML frontmatter is listed separately. Fields the
-agent does not read are marked.
+Files open for reading. **Edit** shows the text, and **Side by side** shows
+both. Settings files read as a plain summary, which names environment variables
+but not their values. The Markdown preview hides HTML comments for Claude Code,
+which strips them before loading, and never shows raw HTML or fetches images.
+YAML frontmatter is listed separately, and fields the agent does not read are
+marked. Where recent sessions recorded loading a file, that evidence is shown
+under its name; see [what evidence can show](methodology.md#configuration-estimates-and-evidence).
 
-**Review and save…** runs a check and shows the change as a diff before
-anything is written:
+**Review changes** runs a check and shows the change as a diff before anything
+is written:
 
 - JSON and TOML that do not parse cannot be saved.
-- Changes that can run code or widen permissions are listed and must be
-  confirmed.
+- Changes that can run code or widen permissions are listed, and the button
+  becomes **Allow and save**.
 - Credential-shaped values on added lines produce a warning by type and line.
   The warning does not block the save. It is stronger when the file is tracked
   by git or could be committed.
 - If the file changed on disk after you opened it, you compare the two
   versions and choose one. A file you have not edited reloads automatically.
 
-Every save keeps the previous version. **History** lists snapshots, compares
-one with the current file, and restores it. A restore is also kept, so it can
-be undone. Snapshots live in `config-history` under the archive root, keeping
-50 per file for 90 days, and may contain whatever the file contained. **Delete
-this file's history** and **Delete all config history** remove them.
+Every save keeps the previous version, and **Undo** takes back the save you just
+made. **History** lists earlier versions, compares one with the current file,
+and restores it. A restore is also kept, so it can be undone. Versions live in
+`config-history` under the archive root, keeping 50 per file for 90 days, and
+may contain whatever the file contained. **Delete this file's history** removes
+them for one file; **Delete all config history**, under **Saved versions** in
+the overview, removes them all.
 
 The CLI reads the same information without writing:
 

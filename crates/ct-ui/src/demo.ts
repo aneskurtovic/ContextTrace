@@ -1439,6 +1439,8 @@ function demoConfigFiles(project: string): DemoConfigFile[] {
     demoArtifact("project-local", "claude-code", "instructions", "projectLocal", "markdown", `${project}\\CLAUDE.local.md`, "CLAUDE.local.md", "startup", null),
     demoArtifact("project-settings", "claude-code", "settings", "project", "json", `${project}\\.claude\\settings.json`, ".claude/settings.json", "settings", DEMO_TEXTS.projectSettings),
     demoArtifact("rust-rule", "claude-code", "rule", "project", "markdown", `${project}\\.claude\\rules\\rust.md`, ".claude/rules/rust.md", "pathScoped", DEMO_TEXTS.rustRule),
+    demoArtifact("claude-skill-file", "claude-code", "skillResource", "user", "markdown", `${claude}\\skills\\review\\CHECKLIST.md`, "skills/review/CHECKLIST.md", "onDemand", "# Checklist\n\n- Error paths\n- Tests\n", { name: "review" }),
+    demoArtifact("claude-agents", "claude-code", "instructions", "project", "markdown", `${project}\\AGENTS.md`, "AGENTS.md", "notLoaded", DEMO_TEXTS.projectAgents),
     demoArtifact("project-agents", "codex", "instructions", "project", "markdown", `${project}\\AGENTS.md`, "AGENTS.md", "startup", DEMO_TEXTS.projectAgents),
     demoArtifact("ui-claude", "claude-code", "instructions", "subdirectory", "markdown", `${project}\\crates\\ct-ui\\CLAUDE.md`, "crates/ct-ui/CLAUDE.md", "lazy", DEMO_TEXTS.uiClaude),
   ];
@@ -1559,17 +1561,19 @@ function demoConfigStore() {
     const inScope = (file: DemoConfigFile) => file.artifact.agent === agent && file.artifact.kind !== "appState" &&
       file.artifact.timing !== "settings" && file.text != null &&
       (file.artifact.scope !== "subdirectory" || folder.toLowerCase().startsWith(file.artifact.path.toLowerCase().replace(/\\[^\\]+$/, "")));
+    const imported = all().some((file) => file.artifact.targetId === "demo-project-claude" && /^@AGENTS\.md$/m.test(file.text ?? ""));
+    const skipped = (file: DemoConfigFile) => file.artifact.targetId === "demo-claude-agents" && !imported;
     return all().filter(inScope).map((file) => ({
       targetId: file.artifact.targetId,
       path: file.artifact.path,
       label: file.artifact.label,
       kind: file.artifact.kind,
       scope: file.artifact.scope,
-      timing: file.artifact.timing,
-      status: { kind: "loaded" } as const,
+      timing: file.artifact.targetId === "demo-claude-agents" && imported ? "startup" as const : file.artifact.timing,
+      status: skipped(file) ? { kind: "ignored", reason: "a CLAUDE.md exists and does not import it" } as const : { kind: "loaded" } as const,
       countedBytes: file.text!.length,
-      estimatedTokens: demoTokens(file.text) ?? 0,
-      depth: file.artifact.label === "docs/architecture.md" ? 1 : 0,
+      estimatedTokens: skipped(file) ? 0 : demoTokens(file.text) ?? 0,
+      depth: file.artifact.label === "docs/architecture.md" || (file.artifact.targetId === "demo-claude-agents" && imported) ? 1 : 0,
       imports: demoAnalysis(file, file.text!).imports,
     }));
   };

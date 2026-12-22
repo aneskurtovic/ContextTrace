@@ -11,7 +11,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { json } from "@codemirror/lang-json";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { python } from "@codemirror/legacy-modes/mode/python";
-import { MergeView } from "@codemirror/merge";
+import { MergeView, unifiedMergeView } from "@codemirror/merge";
 import type { ConfigFileFormat } from "./types";
 
 function language(format: ConfigFileFormat): Extension {
@@ -40,6 +40,7 @@ const appTheme = EditorView.theme({
   ".cm-activeLineGutter": { backgroundColor: "var(--accent-soft)" },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { backgroundColor: "var(--accent-line)" },
   "&.cm-focused": { outline: "none" },
+  ".cm-collapsedLines": { background: "var(--surface-2)", color: "var(--text-2)" },
   ".cm-cursor": { borderLeftColor: "var(--accent)" },
 });
 
@@ -116,14 +117,28 @@ export interface DiffViewProps {
   format: ConfigFileFormat;
   beforeLabel: string;
   afterLabel: string;
+  /** One column with removed lines above added ones, instead of side by side. */
+  unified?: boolean;
 }
 
-/** A read-only side-by-side comparison. */
-export function DiffView({ before, after, format, beforeLabel, afterLabel }: DiffViewProps) {
+/** A read-only comparison. */
+export function DiffView({ before, after, format, beforeLabel, afterLabel, unified = false }: DiffViewProps) {
   const host = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!host.current) return;
     const shared = [basicSetup, appTheme, EditorView.lineWrapping, language(format), EditorState.readOnly.of(true), EditorView.editable.of(false)];
+    if (unified) {
+      const view = new EditorView({
+        parent: host.current,
+        doc: after,
+        extensions: [
+          ...shared,
+          EditorView.contentAttributes.of({ "aria-label": `${beforeLabel} compared with ${afterLabel}` }),
+          unifiedMergeView({ original: before, mergeControls: false, collapseUnchanged: { margin: 3, minSize: 6 }, highlightChanges: true, gutter: true }),
+        ],
+      });
+      return () => view.destroy();
+    }
     const merge = new MergeView({
       a: { doc: before, extensions: [...shared, EditorView.contentAttributes.of({ "aria-label": beforeLabel })] },
       b: { doc: after, extensions: [...shared, EditorView.contentAttributes.of({ "aria-label": afterLabel })] },
@@ -133,9 +148,9 @@ export function DiffView({ before, after, format, beforeLabel, afterLabel }: Dif
       gutter: true,
     });
     return () => merge.destroy();
-  }, [before, after, format, beforeLabel, afterLabel]);
+  }, [before, after, format, beforeLabel, afterLabel, unified]);
   return <div className="config-diff">
-    <div className="config-diff-labels"><span>{beforeLabel}</span><span>{afterLabel}</span></div>
+    {!unified && <div className="config-diff-labels"><span>{beforeLabel}</span><span>{afterLabel}</span></div>}
     <div className="config-diff-body" ref={host} />
   </div>;
 }

@@ -11,27 +11,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import { CodeEditor, DiffView } from "./ConfigEditor";
+import { ConfigFileList, ConfigFileTable, DEFAULT_LIST_PREFS, type ListPrefs } from "./ConfigFileList";
+import ConfigOverview, { Findings } from "./ConfigOverview";
+import { describeChange } from "./configDiff";
+import { SHARING_LABEL, configFiles, fileName, homeFolder, parentFolder, pathKey, samePath, shortPath, withImport, type ConfigFile } from "./configFiles";
+import { hasSummary, summarise } from "./configSummary";
 import { renderMarkdown } from "./markdownPreview";
 import ProjectPicker from "./ProjectPicker";
-import { errorMessage, formatActivity, formatBytes, formatTokens, projectName } from "./format";
+import { errorMessage, formatActivity, formatBytes, projectName } from "./format";
 import type {
   Agent,
   CliVersion,
   ConfigArtifact,
   ConfigArtifactKind,
-  ConfigDiagnostic,
   ConfigDocument,
   ConfigEvidence,
   ConfigFileAnalysis,
   ConfigFileFormat,
   ConfigInventory,
-  ConfigLoadStatus,
-  ConfigLoadTiming,
   ConfigSaveCheck,
-  ConfigScope,
-  ConfigSharing,
   ConfigSnapshot,
-  ConfigStackEntry,
   ConfigTemplate,
   ProjectOption,
   ResolvedConfig,
@@ -44,9 +43,37 @@ export interface ConfigRequest {
   request: number;
 }
 
-type AgentFilter = "all" | Agent;
-type Grouping = "timing" | "scope";
-type EditorMode = "preview" | "source" | "split";
+type Panel = "overview" | "all" | "new" | "file";
+type EditorMode = "read" | "edit" | "split";
+
+/** What the view remembers between visits. */
+interface Prefs {
+  agent: Agent;
+  mode: EditorMode;
+  list: ListPrefs;
+}
+
+const PREFS_KEY = "ct.configView";
+
+function readPrefs(): Prefs {
+  const fallback: Prefs = { agent: "claude-code", mode: "read", list: DEFAULT_LIST_PREFS };
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Prefs> | null;
+    const list = stored?.list;
+    return {
+      agent: stored?.agent === "codex" ? "codex" : "claude-code",
+      mode: stored?.mode === "edit" || stored?.mode === "split" ? stored.mode : "read",
+      list: {
+        groupBy: list?.groupBy && ["type", "place", "when", "none"].includes(list.groupBy) ? list.groupBy : "type",
+        sortBy: list?.sortBy && ["load", "name", "tokens"].includes(list.sortBy) ? list.sortBy : "load",
+        show: { ...DEFAULT_LIST_PREFS.show, ...list?.show },
+        open: { ...list?.open },
+      },
+    };
+  } catch {
+    return fallback;
+  }
+}
 
 /** How long typing must pause before the Markdown preview is parsed again. */
 const PREVIEW_DELAY_MS = 200;
@@ -85,6 +112,12 @@ interface Review {
   saving: boolean;
 }
 
+interface Notice {
+  text: string;
+  /** Set after a save, so it can be taken back. */
+  undo?: { targetId: string; label: string; snapshotId: string; digest: string };
+}
+
 interface Conflict {
   disk: ConfigDocument;
 }
@@ -92,70 +125,20 @@ interface Conflict {
 const POLL_MS = 3000;
 const CHECK_DEBOUNCE_MS = 900;
 
-const TIMING_ORDER: ConfigLoadTiming[] = ["startup", "startupMetadata", "pathScoped", "lazy", "onDemand", "settings", "notLoaded"];
-const TIMING_LABEL: Record<ConfigLoadTiming, string> = {
-  startup: "At startup",
-  startupMetadata: "Name and description at startup",
-  pathScoped: "When matching files are touched",
-  lazy: "When the agent works in that folder",
-  onDemand: "On demand",
-  settings: "Applied by the CLI",
-  notLoaded: "Not loaded",
-};
-const SCOPE_ORDER: ConfigScope[] = ["managed", "system", "plugin", "user", "ancestor", "project", "projectLocal", "subdirectory"];
-const SCOPE_LABEL: Record<ConfigScope, string> = {
-  managed: "Managed",
-  system: "System",
-  plugin: "Plugin",
-  user: "User",
-  ancestor: "Parent folder",
-  project: "Project",
-  projectLocal: "Project (local)",
-  subdirectory: "Subfolder",
-};
-const KIND_LABEL: Record<ConfigArtifactKind, string> = {
-  instructions: "Instructions",
-  rule: "Rule",
-  autoMemory: "Auto memory",
-  agentMemory: "Subagent memory",
-  skill: "Skill",
-  skillResource: "Skill file",
-  subagent: "Subagent",
-  command: "Command",
-  outputStyle: "Output style",
-  settings: "Settings",
-  mcpConfig: "MCP servers",
-  agentConfig: "Config",
-  execRules: "Exec rules",
-  hooks: "Hooks",
-  appState: "App state",
-  managedPolicy: "Managed policy",
-};
-const SHARING_LABEL: Record<ConfigSharing, string> = {
-  tracked: "Tracked by git: shared when committed",
-  ignored: "Ignored by git",
-  untracked: "Untracked: could be committed",
-  personal: "Personal (home folder)",
-  noRepository: "Not in a git repository",
-  unknown: "Git status unknown",
+const TEMPLATE_ABOUT: Partial<Record<ConfigArtifactKind, string>> = {
+  instructions: "Read at the start of every session.",
+  rule: "Read only when matching files are touched.",
+  skill: "Steps the agent follows when a task calls for them.",
+  subagent: "A helper with its own instructions that work can be handed to.",
+  command: "A prompt you run by typing its name.",
+  outputStyle: "How the agent writes its replies.",
+  settings: "Permissions, hooks and other settings.",
+  mcpConfig: "Servers that give the agent more tools.",
+  agentConfig: "Model, approval and other settings.",
+  execRules: "Which commands run without asking.",
 };
 
 const agentName = (agent: Agent) => (agent === "codex" ? "Codex" : "Claude Code");
-
-function AgentMark({ agent }: { agent: Agent }) {
-  return <span className={`agent-mark ${agent}`} aria-label={agentName(agent)}>{agent === "codex" ? "CX" : "CC"}</span>;
-}
-
-/** Paths compare without case on Windows and without slash direction anywhere. */
-export function samePath(a: string, b: string): boolean {
-  const fold = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  return fold(a) === fold(b);
-}
-
-function parentFolder(path: string): string {
-  const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
-  return index > 0 ? path.slice(0, index) : path;
-}
 
 function formatOf(path: string): ConfigFileFormat {
   const lower = path.toLowerCase();
@@ -170,43 +153,14 @@ function isConflict(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { kind?: unknown }).kind === "conflict";
 }
 
-function statusText(status: ConfigLoadStatus): string {
-  switch (status.kind) {
-    case "loaded": return "Loaded";
-    case "truncated": return `Cut at ${formatBytes(status.keptBytes)}`;
-    case "dropped": return "Dropped";
-    case "shadowed": return "Shadowed";
-    case "ignored": return "Ignored";
-  }
-}
-
-function statusDetail(status: ConfigLoadStatus): string | undefined {
-  switch (status.kind) {
-    case "dropped": return status.reason;
-    case "ignored": return status.reason;
-    case "shadowed": return `Another file wins: ${status.by}`;
-    case "truncated": return `Only the first ${formatBytes(status.keptBytes)} are loaded`;
-    default: return undefined;
-  }
-}
-
-function budgetValue(value: number, unit: "bytes" | "lines" | "tokens"): string {
-  if (unit === "bytes") return formatBytes(value);
-  if (unit === "tokens") return `${formatTokens(value)} tokens`;
-  return `${value.toLocaleString()} lines`;
-}
-
-function Severity({ diagnostic }: { diagnostic: ConfigDiagnostic }) {
-  return <span className={`config-severity ${diagnostic.severity}`}>{diagnostic.severity}</span>;
-}
-
 export default function ConfigView({ active, request }: { active: boolean; request: ConfigRequest }) {
-  const [scope, setScope] = useState<"global" | "project">("global");
+  const [prefs, setPrefs] = useState(readPrefs);
+  const [panel, setPanel] = useState<Panel>("overview");
+  const [query, setQuery] = useState("");
   const [project, setProject] = useState<string | null>(null);
   const [subfolder, setSubfolder] = useState<string | null>(null);
-  const [agentFilter, setAgentFilter] = useState<AgentFilter>("all");
-  const [grouping, setGrouping] = useState<Grouping>("timing");
   const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [personal, setPersonal] = useState<ConfigInventory | null>(null);
   const [inventory, setInventory] = useState<ConfigInventory | null>(null);
   const [inventoryLoading, setInventoryLoading] = useState(false);
   const [resolved, setResolved] = useState<ResolvedConfig[] | null>(null);
@@ -216,7 +170,8 @@ export default function ConfigView({ active, request }: { active: boolean; reque
   const [templates, setTemplates] = useState<ConfigTemplate[]>([]);
   const [open, setOpen] = useState<OpenFile | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const [mode, setMode] = useState<EditorMode>("split");
+  const [newArtifacts, setNewArtifacts] = useState<ConfigArtifact[]>([]);
+  const [mode, setMode] = useState<EditorMode>("read");
   const [liveAnalysis, setLiveAnalysis] = useState<ConfigFileAnalysis | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [conflict, setConflict] = useState<Conflict | null>(null);
@@ -225,21 +180,27 @@ export default function ConfigView({ active, request }: { active: boolean; reque
   const [snapshots, setSnapshots] = useState<ConfigSnapshot[] | null>(null);
   const [selectedSnapshot, setSelectedSnapshot] = useState<{ snapshot: ConfigSnapshot; text: string | null } | null>(null);
   const [purgeArmed, setPurgeArmed] = useState<"file" | "all" | null>(null);
-  const [newFileOpen, setNewFileOpen] = useState(false);
   const [newTemplate, setNewTemplate] = useState("");
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pendingFocus = useRef<string | null>(null);
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
+  const preferredMode = useRef(prefs.mode);
+  preferredMode.current = prefs.mode;
   const inventoryRequest = useRef(0);
   const resolveRequest = useRef(0);
   const openRequest = useRef(0);
 
-  const folder = scope === "project" ? project : null;
-  const resolveFolder = scope === "project" && project ? subfolder ?? project : null;
+  const agent = prefs.agent;
+  const folder = project;
+  const resolveFolder = project ? subfolder ?? project : null;
+
+  useEffect(() => {
+    try { window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* Only the next visit's defaults are lost. */ }
+  }, [prefs]);
 
   // One-time data: CLI versions, templates and the project list.
   useEffect(() => {
@@ -254,29 +215,28 @@ export default function ConfigView({ active, request }: { active: boolean; reque
   useEffect(() => {
     if (request.request === 0) return;
     if (request.folder) {
-      setScope("project");
       setProject(request.folder);
       setSubfolder(null);
+      setPanel("overview");
     }
     pendingFocus.current = request.focusPath;
   }, [request]);
 
   const loadInventory = useCallback(async (quiet = false) => {
     const ticket = ++inventoryRequest.current;
-    if (scope === "project" && !project) {
-      setInventory(null);
-      return;
-    }
     if (!quiet) setInventoryLoading(true);
     try {
-      const next = await api.getConfigInventory(folder);
-      if (ticket === inventoryRequest.current) setInventory(next);
+      const [mine, local] = await Promise.all([api.getConfigInventory(null), folder ? api.getConfigInventory(folder) : null]);
+      if (ticket === inventoryRequest.current) {
+        setPersonal(mine);
+        setInventory(local);
+      }
     } catch (problem) {
       if (ticket === inventoryRequest.current) setError(errorMessage(problem));
     } finally {
       if (ticket === inventoryRequest.current) setInventoryLoading(false);
     }
-  }, [folder, project, scope]);
+  }, [folder]);
 
   const loadResolved = useCallback(async (quiet = false) => {
     const ticket = ++resolveRequest.current;
@@ -308,6 +268,20 @@ export default function ConfigView({ active, request }: { active: boolean; reque
   useEffect(() => { void loadInventory(); }, [loadInventory]);
   useEffect(() => { void loadResolved(); }, [loadResolved]);
 
+  // Files change outside the app, so look again on return rather than ask for a refresh.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (!active) {
+      wasActive.current = false;
+      return;
+    }
+    const refresh = () => { void loadInventory(true); void loadResolved(true); };
+    if (!wasActive.current) refresh();
+    wasActive.current = true;
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [active, loadInventory, loadResolved]);
+
   const draft = open ? drafts[open.targetId] : undefined;
   const text = draft?.text ?? open?.doc.text ?? "";
   const base = draft ? draft.base : open?.doc.digest ?? null;
@@ -316,7 +290,7 @@ export default function ConfigView({ active, request }: { active: boolean; reque
   const readOnly = open?.doc.editability.kind === "readOnly";
   const canSave = open != null && !readOnly && (dirty || (!open.doc.exists && text.length > 0));
 
-  const openTarget = useCallback(async (targetId: string, label: string, path: string, initial?: string) => {
+  const openTarget = useCallback(async (targetId: string, label: string, path: string, initial?: string | ((text: string) => string)) => {
     const ticket = ++openRequest.current;
     setError(null);
     setReview(null);
@@ -324,6 +298,7 @@ export default function ConfigView({ active, request }: { active: boolean; reque
     setExternalChange(false);
     setSelectedSnapshot(null);
     setSnapshots(null);
+    setHistoryOpen(false);
     setLiveAnalysis(null);
     setPurgeArmed(null);
     try {
@@ -331,9 +306,17 @@ export default function ConfigView({ active, request }: { active: boolean; reque
       if (ticket !== openRequest.current) return;
       const format = formatOf(path);
       setOpen({ targetId, label, format, doc });
-      setMode(format === "markdown" ? "split" : "source");
+      setPanel("file");
+      setPrefs((current) => current.agent === doc.agent ? current : { ...current, agent: doc.agent });
+      const editing = initial != null || !doc.exists || draftsRef.current[targetId] != null;
+      const readable = format === "markdown" || hasSummary(doc.kind, format);
+      setMode(!readable ? "edit" : editing && preferredMode.current === "read" ? "edit" : preferredMode.current);
       if (initial != null) {
-        setDrafts((current) => current[targetId] ? current : { ...current, [targetId]: { text: initial, base: doc.digest, original: doc.text } });
+        setDrafts((current) => {
+          const existing = current[targetId];
+          if (typeof initial === "string") return existing ? current : { ...current, [targetId]: { text: initial, base: doc.digest, original: doc.text } };
+          return { ...current, [targetId]: { base: existing ? existing.base : doc.digest, original: existing?.original ?? doc.text, text: initial(existing?.text ?? doc.text) } };
+        });
       }
     } catch (problem) {
       if (ticket === openRequest.current) setError(errorMessage(problem));
@@ -344,22 +327,22 @@ export default function ConfigView({ active, request }: { active: boolean; reque
   useEffect(() => {
     const wanted = pendingFocus.current;
     if (!wanted) return;
-    const artifact = inventory?.artifacts.find((item) => samePath(item.path, wanted));
+    const artifact = [...inventory?.artifacts ?? [], ...personal?.artifacts ?? []].find((item) => samePath(item.path, wanted));
     const entry = resolved?.flatMap((agent) => agent.stack).find((item) => samePath(item.path, wanted));
     const target = artifact ?? entry;
     // Give up only once both lists describe the folder that was asked for.
-    const inventoryCurrent = inventory != null && (inventory.project == null
-      ? folder == null
-      : folder != null && samePath(inventory.project, folder));
+    const inventoryCurrent = personal != null && (folder == null
+      ? inventory == null
+      : inventory?.project != null && samePath(inventory.project, folder));
     const resolvedCurrent = !resolveFolder || (resolved != null && resolved.every((agent) => samePath(agent.folder, resolveFolder)));
     if (target) {
       pendingFocus.current = null;
-      void openTarget(target.targetId, target.label, target.path);
+      void openTarget(target.targetId, fileName(target.kind, target.path, "name" in target ? target.name : null), target.path);
     } else if (inventoryCurrent && resolvedCurrent && !inventoryLoading && !resolving) {
       pendingFocus.current = null;
-      setNotice("That file is not one Claude Code or Codex reads for this folder.");
+      setNotice({ text: "That file is not one Claude Code or Codex reads for this folder." });
     }
-  }, [folder, inventory, inventoryLoading, openTarget, request, resolveFolder, resolved, resolving]);
+  }, [folder, inventory, inventoryLoading, openTarget, personal, request, resolveFolder, resolved, resolving]);
 
   const updateText = useCallback((next: string) => {
     if (!open) return;
@@ -406,7 +389,7 @@ export default function ConfigView({ active, request }: { active: boolean; reque
         const doc = await api.readConfig(targetId);
         if (stopped) return;
         setOpen((current) => current && current.targetId === targetId ? { ...current, doc } : current);
-        setNotice(`${open.label} changed on disk and was reloaded.`);
+        setNotice({ text: `${open.label} changed on disk and was reloaded.` });
         void loadResolved(true);
       }).catch(() => undefined);
     }, POLL_MS);
@@ -458,7 +441,10 @@ export default function ConfigView({ active, request }: { active: boolean; reque
       });
       setReview(null);
       setExternalChange(false);
-      setNotice(`Saved ${open.label}. The previous version is kept in history.`);
+      setNotice({
+        text: `Saved ${open.label}.`,
+        undo: { targetId: open.targetId, label: open.label, snapshotId: outcome.snapshot.id, digest: outcome.digest },
+      });
       if (historyOpen) api.configHistory(open.targetId).then(setSnapshots).catch(() => undefined);
       void loadInventory(true);
       void loadResolved(true);
@@ -469,8 +455,39 @@ export default function ConfigView({ active, request }: { active: boolean; reque
     }
   }, [base, historyOpen, loadInventory, loadResolved, open, review, showConflict, text]);
 
+  const undoSave = useCallback(async (undo: NonNullable<Notice["undo"]>) => {
+    if (draftsRef.current[undo.targetId]) {
+      setError(`Save or discard your edits to ${undo.label} before undoing.`);
+      return;
+    }
+    try {
+      await api.restoreConfig(undo.targetId, undo.snapshotId, undo.digest);
+      const doc = await api.readConfig(undo.targetId);
+      setOpen((current) => current?.targetId === undo.targetId ? { ...current, doc } : current);
+      if (historyOpen) api.configHistory(undo.targetId).then(setSnapshots).catch(() => undefined);
+      setNotice({ text: `${undo.label} is back to how it was.` });
+      void loadInventory(true);
+      void loadResolved(true);
+    } catch (problem) {
+      setError(isConflict(problem) ? `${undo.label} has changed since that save. Use History to go back.` : errorMessage(problem));
+    }
+  }, [historyOpen, loadInventory, loadResolved]);
+
+  // Messages clear themselves; one that offers Undo stays longer.
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), notice.undo ? 15_000 : 7_000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
   const discardDraft = useCallback(() => {
     if (!open) return;
+    // A file that was never saved has nothing left to show.
+    if (!open.doc.exists) {
+      setNewArtifacts((current) => current.filter((item) => item.targetId !== open.targetId));
+      setPanel("overview");
+      setOpen(null);
+    }
     setDrafts((current) => {
       const { [open.targetId]: _discarded, ...rest } = current;
       return rest;
@@ -538,9 +555,9 @@ export default function ConfigView({ active, request }: { active: boolean; reque
       const doc = await api.readConfig(open.targetId);
       setOpen({ ...open, doc });
       setSelectedSnapshot(null);
-      setNotice(selectedSnapshot.text == null
+      setNotice({ text: selectedSnapshot.text == null
         ? `Restored: ${open.label} did not exist then, so it was removed. That is in history too.`
-        : `Restored ${open.label}. The version it replaced is in history.`);
+        : `Restored ${open.label}. The version it replaced is in history.` });
       setSnapshots(await api.configHistory(open.targetId));
       void loadInventory(true);
       void loadResolved(true);
@@ -560,7 +577,7 @@ export default function ConfigView({ active, request }: { active: boolean; reque
     setPurgeArmed(null);
     try {
       const count = await api.purgeConfigHistory(which === "file" && open ? open.targetId : null);
-      setNotice(`Deleted ${count} snapshot${count === 1 ? "" : "s"}.`);
+      setNotice({ text: `Deleted ${count} saved version${count === 1 ? "" : "s"}.` });
       setSelectedSnapshot(null);
       if (open) setSnapshots(await api.configHistory(open.targetId));
     } catch (problem) {
@@ -568,31 +585,39 @@ export default function ConfigView({ active, request }: { active: boolean; reque
     }
   }, [open, purgeArmed]);
 
-  const createFromPlaceholder = useCallback((artifact: ConfigArtifact) => {
+  const openFile = useCallback((file: ConfigFile) => {
+    const { artifact } = file;
+    if (!file.missing) {
+      void openTarget(artifact.targetId, file.name, artifact.path);
+      return;
+    }
     const template = templates.find((item) => item.agent === artifact.agent && item.kind === artifact.kind &&
       item.scope === artifact.scope && !item.needsName);
-    void openTarget(artifact.targetId, artifact.label, artifact.path, template?.body ?? "");
+    void openTarget(artifact.targetId, file.name, artifact.path, template?.body ?? "");
   }, [openTarget, templates]);
 
-  const createNewFile = useCallback(async () => {
-    const template = templates.find((item) => item.id === newTemplate);
-    if (!template) return;
+  const createNewFile = useCallback(async (template: ConfigTemplate) => {
     setError(null);
     try {
       const created = await api.newConfigFile(template.id, folder, template.needsName ? newName : null);
-      setNewFileOpen(false);
+      const label = fileName(template.kind, created.path, template.needsName ? newName : null);
       setNewName("");
-      const label = created.path.split(/[\\/]/).slice(-2).join("/");
       if (created.exists) {
-        setNotice("That file already exists, so it was opened instead.");
+        setNotice({ text: "That file already exists, so it was opened instead." });
         await openTarget(created.targetId, label, created.path);
-      } else {
-        await openTarget(created.targetId, label, created.path, created.template.body);
+        return;
       }
+      // Listed as a draft until it is saved, so it can be found again.
+      setNewArtifacts((current) => [...current.filter((item) => item.targetId !== created.targetId), {
+        targetId: created.targetId, agent: template.agent, kind: template.kind, scope: template.scope, format: formatOf(created.path),
+        path: created.path, label, name: template.needsName ? newName : null, presence: { kind: "missing" }, timing: "notLoaded",
+        sharing: "unknown", editability: { kind: "creatable" }, chars: null, lines: null, estimatedTokens: null, placeholder: true,
+      }]);
+      await openTarget(created.targetId, label, created.path, created.template.body);
     } catch (problem) {
       setError(errorMessage(problem));
     }
-  }, [folder, newName, newTemplate, openTarget, templates]);
+  }, [folder, newName, openTarget]);
 
   const reveal = useCallback(() => {
     if (!open) return;
@@ -603,462 +628,290 @@ export default function ConfigView({ active, request }: { active: boolean; reque
     try {
       const picked = await api.pickConfigFolder(project);
       if (picked) {
-        setScope("project");
         setProject(picked);
         setSubfolder(null);
+        setPanel("overview");
       }
     } catch (problem) {
       setError(errorMessage(problem));
     }
   }, [project]);
 
-  const shownAgents = (agent: Agent) => agentFilter === "all" || agentFilter === agent;
-  const artifacts = useMemo(
-    () => (inventory?.artifacts ?? []).filter((artifact) => agentFilter === "all" || artifact.agent === agentFilter),
-    [agentFilter, inventory],
-  );
-  const groups = useMemo(() => {
-    const order: string[] = grouping === "timing" ? TIMING_ORDER : SCOPE_ORDER;
-    const keyOf = (artifact: ConfigArtifact) => (grouping === "timing" ? artifact.timing : artifact.scope);
-    return order
-      .map((key) => ({
-        key,
-        label: grouping === "timing" ? TIMING_LABEL[key as ConfigLoadTiming] : SCOPE_LABEL[key as ConfigScope],
-        items: artifacts.filter((artifact) => keyOf(artifact) === key),
-      }))
-      .filter((group) => group.items.length > 0);
-  }, [artifacts, grouping]);
+  const shownResolved = resolved?.find((item) => item.agent === agent) ?? null;
+  const files = useMemo(() => configFiles({
+    agent, personal, local: inventory, project, resolved: shownResolved, projects,
+    drafts: newArtifacts.filter((item) => drafts[item.targetId] != null && (item.scope === "user" || (project != null && pathKey(item.path).startsWith(`${pathKey(project)}/`)))),
+  }), [agent, drafts, inventory, newArtifacts, personal, project, projects, shownResolved]);
   const subfolders = useMemo(() => {
     const found = (inventory?.artifacts ?? [])
       .filter((artifact) => artifact.scope === "subdirectory" && artifact.presence.kind !== "missing")
       .map((artifact) => parentFolder(artifact.path));
     return [...new Set(found)].sort();
   }, [inventory]);
-  const shownResolved = (resolved ?? []).filter((item) => shownAgents(item.agent));
-  const templatesHere = templates.filter((template) =>
-    shownAgents(template.agent) && (scope === "project") === template.relativePath.startsWith("{project}"));
-  const analysis = liveAnalysis ?? open?.doc.analysis ?? null;
-  const previewText = useSettled(text, open?.targetId ?? null, PREVIEW_DELAY_MS);
-  const previewHtml = useMemo(
-    () => (open?.format === "markdown" && mode !== "source"
-      ? renderMarkdown(previewText, { stripComments: open.doc.agent === "claude-code" })
-      : ""),
-    [mode, open, previewText],
-  );
+  const isUnsaved = useCallback((targetId: string) => drafts[targetId] != null, [drafts]);
 
-  const projectFilterValue = project ? { kind: "path" as const, path: project } : { kind: "any" as const };
+  const choices = templates.filter((template) => template.agent === agent && (project != null || !template.relativePath.startsWith("{project}"))
+    // A single file that is already there is opened from the list instead.
+    && (template.needsName || !files.some((file) => !file.missing && file.artifact.kind === template.kind && file.artifact.scope === template.scope
+      && samePath(file.name, template.relativePath.split("/").pop() ?? ""))));
+  const chosenTemplate = choices.find((template) => template.id === newTemplate) ?? choices[0];
+
+  const analysis = liveAnalysis ?? open?.doc.analysis ?? null;
+  const settledText = useSettled(text, open?.targetId ?? null, PREVIEW_DELAY_MS);
+  const summarised = open != null && hasSummary(open.doc.kind, open.format);
+  const readable = open != null && (open.format === "markdown" || summarised);
+  const shownMode: EditorMode = readable ? mode : "edit";
+  const previewHtml = useMemo(
+    () => (open?.format === "markdown" && shownMode !== "edit"
+      ? renderMarkdown(settledText, { stripComments: open.doc.agent === "claude-code" })
+      : ""),
+    [open, settledText, shownMode],
+  );
+  const summary = useMemo(
+    () => (open && summarised && shownMode !== "edit" ? summarise(settledText, open.format) : null),
+    [open, settledText, shownMode, summarised],
+  );
+  const change = useMemo(() => (review ? describeChange(original, text) : ""), [original, review, text]);
+
+  const openedFile = open ? files.find((file) => file.artifact.targetId === open.targetId) ?? null : null;
+  const seen = open ? evidence[open.targetId] : undefined;
+  const skillFiles = openedFile?.artifact.kind === "skill"
+    ? files.filter((file) => file.artifact.kind === "skillResource" && pathKey(file.artifact.path).startsWith(`${pathKey(parentFolder(openedFile.artifact.path))}/`))
+    : [];
+  const facts = open ? [
+    openedFile && (openedFile.place === "All projects" ? "Applies to all your projects" : openedFile.place),
+    openedFile && !openedFile.missing && (openedFile.skipped ? `Not read: ${openedFile.skipped}`
+      : `${openedFile.when}${openedFile.tokens ? `, about ${openedFile.tokens.toLocaleString()} tokens` : ""}`),
+    SHARING_LABEL[open.doc.sharing],
+    open.doc.lineEnding === "crlf" && "CRLF line endings",
+    open.doc.bom && "Byte-order mark",
+  ].filter(Boolean).join(" · ") : "";
+
+  const chooseMode = (next: EditorMode) => {
+    setMode(next);
+    setPrefs((current) => ({ ...current, mode: next }));
+  };
+  const switchAgent = (next: Agent) => {
+    setPrefs((current) => ({ ...current, agent: next }));
+    if (panel === "file" || panel === "new") setPanel("overview");
+  };
+  const chooseProject = (path: string | null) => {
+    setProject(path);
+    setSubfolder(null);
+    setPanel((current) => current === "all" ? "all" : "overview");
+  };
+
+  const working = conflict == null && review == null;
+  // Text that does not parse has no settings to compare, so it asks for nothing.
+  const securityAsk = review != null && review.check.blocked == null && review.check.security.length > 0;
 
   return (
     <section className="config-view" aria-labelledby="config-heading" hidden={!active}>
       <header className="config-header">
-        <div className="config-title">
-          <h1 id="config-heading">Config</h1>
-          <p>What Claude Code and Codex load, and the files behind it. Token figures are estimates from the files on disk.</p>
+        <h1 id="config-heading">Config</h1>
+        <ProjectPicker
+          options={projects}
+          value={project ? { kind: "path", path: project } : { kind: "any" }}
+          onChange={(value) => chooseProject(value.kind === "path" ? value.path : null)}
+          onBrowse={() => void browse()}
+          ariaLabel="Config project"
+          anyLabel="No project, only my files"
+          compact
+        />
+        <div className="config-segment" role="group" aria-label="Agent">
+          {(["claude-code", "codex"] as const).map((item) => (
+            <button key={item} type="button" aria-pressed={agent === item} onClick={() => switchAgent(item)}>{agentName(item)}</button>
+          ))}
         </div>
-        <div className="config-scope-bar">
-          <div className="config-segment" role="group" aria-label="Config scope">
-            <button type="button" aria-pressed={scope === "global"} onClick={() => setScope("global")}>Global</button>
-            <button type="button" aria-pressed={scope === "project"} onClick={() => setScope("project")}>Project</button>
-          </div>
-          {scope === "project" && <>
-            <div className="config-project-picker">
-              <ProjectPicker
-                options={projects}
-                value={projectFilterValue}
-                onChange={(value) => {
-                  if (value.kind === "path") {
-                    setProject(value.path);
-                    setSubfolder(null);
-                  }
-                }}
-                ariaLabel="Config project"
-                anyLabel="Choose a project…"
-                compact
-              />
-            </div>
-            <button type="button" className="config-button" onClick={() => void browse()}>Browse…</button>
-            {project && subfolders.length > 0 && (
-              <select aria-label="Working folder" value={subfolder ?? ""} onChange={(event) => setSubfolder(event.target.value || null)}>
-                <option value="">Project root</option>
-                {subfolders.map((path) => (
-                  <option key={path} value={path} title={path}>{path.slice(project.length).replace(/^[\\/]/, "") || path}</option>
-                ))}
-              </select>
-            )}
-          </>}
-          <select aria-label="Agent" value={agentFilter} onChange={(event) => setAgentFilter(event.target.value as AgentFilter)}>
-            <option value="all">Both agents</option>
-            <option value="claude-code">Claude Code</option>
-            <option value="codex">Codex</option>
-          </select>
-          <button type="button" className="config-button" onClick={() => { void loadInventory(); void loadResolved(); }}>Refresh</button>
-        </div>
-        <p className="config-basis" title="The loading rules were written against these docs. A newer CLI may load files differently.">
-          Rules: {(inventory?.rulesBasis ?? []).join(" · ") || "—"}
-          {versions.length > 0 && <> · Installed: {versions.map((version) =>
-            `${version.program} ${version.version ?? "(not found)"}`).join(", ")}</>}
-        </p>
+        <button type="button" className="config-button config-new-button" onClick={() => setPanel("new")}>New file</button>
       </header>
 
-      {notice && <div className="config-notice" role="status">
-        <span>{notice}</span>
-        <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notice">×</button>
-      </div>}
       {error && <div className="config-error" role="alert">
         <span>{error}</span>
         <button type="button" onClick={() => setError(null)} aria-label="Dismiss error">×</button>
       </div>}
 
-      {shownResolved.length > 0 && (
-        <div className="config-budgets" aria-label="Budgets">
-          {shownResolved.map((agent) => {
-            const startup = agent.stack
-              .filter((entry) => (entry.timing === "startup" || entry.timing === "startupMetadata") &&
-                (entry.status.kind === "loaded" || entry.status.kind === "truncated"))
-              .reduce((sum, entry) => sum + entry.estimatedTokens, 0);
-            return <div className="config-budget-group" key={agent.agent}>
-              <div className="config-budget">
-                <span><AgentMark agent={agent.agent} /> At startup</span>
-                <strong>~{formatTokens(startup)} tokens</strong>
-                <small>estimate</small>
-              </div>
-              {agent.budgets.map((budget) => {
-                const share = budget.limit ? Math.min(1, budget.used / budget.limit) : null;
-                return <div className={`config-budget${share != null && share >= 1 ? " over" : share != null && share > 0.8 ? " near" : ""}`}
-                  key={budget.label} title={budget.detail}>
-                  <span>{budget.label}</span>
-                  <strong>{budgetValue(budget.used, budget.unit)}{budget.limit != null && <> / {budgetValue(budget.limit, budget.unit)}</>}</strong>
-                  {share != null && <span className="config-budget-bar" aria-hidden="true"><span style={{ width: `${share * 100}%` }} /></span>}
-                </div>;
-              })}
-            </div>;
-          })}
-        </div>
-      )}
+      <div className="config-columns">
+        <ConfigFileList files={files} prefs={prefs.list} onPrefs={(list) => setPrefs((current) => ({ ...current, list }))}
+          query={query} onQuery={setQuery} selected={open?.targetId ?? null} panel={panel} unsaved={isUnsaved} loading={inventoryLoading}
+          onOpen={openFile} onOverview={() => setPanel("overview")} onAll={() => setPanel("all")} />
 
-      {scope === "project" && !project ? (
-        <div className="config-empty">
-          <h2>Choose a project folder</h2>
-          <p>Pick a project you have sessions for, or browse to any folder, to see what each agent loads there.</p>
-          <button type="button" className="config-button primary" onClick={() => void browse()}>Browse…</button>
-        </div>
-      ) : (
-        <div className="config-columns">
-          <aside className="config-inventory" aria-label="Configuration files">
-            <div className="config-pane-head">
-              <h2>{scope === "global" ? "Your files" : projectName(project)}</h2>
-              <div className="config-segment small" role="group" aria-label="Group files">
-                <button type="button" aria-pressed={grouping === "timing"} onClick={() => setGrouping("timing")}>By load time</button>
-                <button type="button" aria-pressed={grouping === "scope"} onClick={() => setGrouping("scope")}>By scope</button>
-              </div>
-            </div>
-            <div className="config-new">
-              <button type="button" className="config-button" aria-expanded={newFileOpen} onClick={() => {
-                setNewFileOpen(!newFileOpen);
-                if (!newTemplate && templatesHere[0]) setNewTemplate(templatesHere[0].id);
-              }}>New file…</button>
-              {newFileOpen && <form className="config-new-form" onSubmit={(event) => { event.preventDefault(); void createNewFile(); }}>
-                <select aria-label="Template" value={newTemplate} onChange={(event) => setNewTemplate(event.target.value)}>
-                  {templatesHere.map((template) => <option key={template.id} value={template.id}>
-                    {agentName(template.agent)} · {template.label}
-                  </option>)}
-                </select>
-                {templates.find((template) => template.id === newTemplate)?.needsName && (
-                  <input aria-label="Name" placeholder="name" value={newName} onChange={(event) => setNewName(event.target.value)} />
-                )}
-                <button type="submit" className="config-button primary" disabled={!newTemplate}>Start editing</button>
-                <small>Nothing is written until you save.</small>
-              </form>}
-            </div>
-            {inventoryLoading && !inventory && <p className="config-muted" role="status">Reading configuration…</p>}
-            {inventory && groups.length === 0 && <p className="config-muted">No configuration files found here.</p>}
-            {groups.map((group) => (
-              <div className="config-group" key={group.key}>
-                <h3>{group.label}</h3>
-                <ul>
-                  {group.items.map((artifact) => {
-                    const isOpen = open?.targetId === artifact.targetId;
-                    const unsaved = drafts[artifact.targetId] != null;
-                    return <li key={`${artifact.agent}:${artifact.targetId}`} className={`config-row${isOpen ? " active" : ""}${artifact.placeholder ? " placeholder" : ""}`}>
-                      <button type="button" className="config-row-main" title={artifact.path}
-                        aria-current={isOpen ? "true" : undefined}
-                        onClick={() => artifact.placeholder ? createFromPlaceholder(artifact) : void openTarget(artifact.targetId, artifact.label, artifact.path)}>
-                        <AgentMark agent={artifact.agent} />
-                        <span className="config-row-label">{artifact.label}{unsaved && <span className="config-dot" aria-label="unsaved changes"> ●</span>}</span>
-                        <small>
-                          {grouping === "timing" ? SCOPE_LABEL[artifact.scope] : KIND_LABEL[artifact.kind]}
-                          {artifact.estimatedTokens != null && ` · ~${formatTokens(artifact.estimatedTokens)}`}
-                          {artifact.editability.kind === "readOnly" && " · read-only"}
-                          {artifact.presence.kind === "link" && " · link"}
-                        </small>
-                      </button>
-                      {artifact.placeholder && artifact.editability.kind === "creatable" &&
-                        <button type="button" className="config-create" onClick={() => createFromPlaceholder(artifact)}>Create</button>}
-                    </li>;
-                  })}
-                </ul>
-              </div>
-            ))}
-          </aside>
+        <div className="config-main">
+          {panel === "overview" && <ConfigOverview agentName={agentName(agent)} files={files} resolved={shownResolved} resolving={resolving}
+            folderName={project ? projectName(project) : null}
+            subfolder={project && subfolders.length > 0 ? <select aria-label="Working folder" value={subfolder ?? ""} onChange={(event) => setSubfolder(event.target.value || null)}>
+              <option value="">{projectName(project)}</option>
+              {subfolders.map((path) => <option key={path} value={path}>{shortPath(path, null, project)}</option>)}
+            </select> : null}
+            versions={versions.filter((version) => version.agent === agent)}
+            rulesBasis={shownResolved ? [shownResolved.rulesBasis] : personal?.rulesBasis ?? []}
+            historyRoot={personal?.historyRoot ?? null}
+            onOpen={openFile}
+            onOpenGroup={(group) => setPrefs((current) => ({ ...current, list: { ...current.list, groupBy: "type", open: { ...current.list.open, [group]: true } } }))}
+            onAddImport={(file, name) => void openTarget(file.artifact.targetId, file.name, file.artifact.path, (current) => withImport(current, name))}
+            onPurgeAll={() => void purge("all")} purgeArmed={purgeArmed === "all"} />}
 
-          <main className="config-editor" aria-label="Editor">
-            {!open ? (
-              <div className="config-empty small">
-                <h2>Select a file</h2>
-                <p>Files are opened read-and-edit; nothing is written until you review and save.</p>
-              </div>
-            ) : <>
-              <div className="config-file-head">
-                <div>
-                  <h2 title={open.doc.path}><AgentMark agent={open.doc.agent} /> {open.label}{dirty && <span className="config-dot"> ●</span>}</h2>
-                  <small title={open.doc.path}>{open.doc.path}</small>
-                  <div className="config-badges">
-                    <span>{KIND_LABEL[open.doc.kind]}</span>
-                    <span className={`sharing ${open.doc.sharing}`}>{SHARING_LABEL[open.doc.sharing]}</span>
-                    {!open.doc.exists && <span className="new">New file</span>}
-                    {open.doc.lineEnding === "crlf" && <span>CRLF</span>}
-                    {open.doc.bom && <span>BOM</span>}
-                    {readOnly && <span className="readonly" title={open.doc.editability.kind === "readOnly" ? open.doc.editability.reason : undefined}>Read-only</span>}
-                  </div>
-                </div>
-                <div className="config-file-actions">
-                  {open.format === "markdown" && <div className="config-segment small" role="group" aria-label="Editor mode">
-                    {(["preview", "source", "split"] as const).map((item) => (
-                      <button key={item} type="button" aria-pressed={mode === item} onClick={() => setMode(item)}>
-                        {item === "preview" ? "Preview" : item === "source" ? "Source" : "Split"}
-                      </button>
-                    ))}
-                  </div>}
-                  <button type="button" className="config-button" onClick={toggleHistory} aria-expanded={historyOpen}>
-                    History{open.doc.snapshots > 0 && ` (${open.doc.snapshots})`}
-                  </button>
-                  <button type="button" className="config-button" onClick={reveal}>Show in folder</button>
-                  {dirty && <button type="button" className="config-button" onClick={discardDraft}>Discard changes</button>}
-                  {!readOnly && <button type="button" className="config-button primary" disabled={!canSave || busy} onClick={() => void startReview()}>
-                    Review and save…
-                  </button>}
-                </div>
-              </div>
-              {readOnly && open.doc.editability.kind === "readOnly" && (
-                <p className="config-readonly-note">Read-only: {open.doc.editability.reason}.</p>
-              )}
-              {externalChange && <div className="config-warning" role="alert">
-                <span>This file changed on disk while you were editing it.</span>
-                <button type="button" className="config-button" onClick={() => void showConflict()}>Compare</button>
-              </div>}
+          {panel === "all" && <ConfigFileTable files={files} query={query} title={`All ${agentName(agent)} files`} onOpen={openFile} />}
 
-              {conflict ? (
-                <div className="config-review" aria-label="Changed on disk">
-                  <h3>The file on disk changed</h3>
-                  <p>Someone or something else saved this file after you opened it. Compare the two before deciding.</p>
-                  <DiffView before={conflict.disk.text} after={text} format={open.format} beforeLabel="On disk now" afterLabel="Your version" />
-                  <div className="config-review-actions">
-                    <button type="button" className="config-button" onClick={() => setConflict(null)}>Back to editing</button>
-                    <button type="button" className="config-button" onClick={useDiskVersion}>Use the version on disk</button>
-                    <button type="button" className="config-button primary" onClick={() => void keepMine()}>Keep mine and review…</button>
-                  </div>
-                </div>
-              ) : review ? (
-                <div className="config-review" aria-label="Review changes">
-                  <h3>Review changes to {open.label}</h3>
-                  {review.check.unchanged && <p>No changes to save.</p>}
-                  <DiffView before={original} after={text} format={open.format}
-                    beforeLabel={open.doc.exists ? "On disk" : "(new file)"} afterLabel="After saving" />
-                  {review.check.blocked && <p className="config-blocked" role="alert">Can’t save: {review.check.blocked}.</p>}
-                  {review.check.analysis.diagnostics.length > 0 && <ul className="config-findings">
-                    {review.check.analysis.diagnostics.map((item, index) => (
-                      <li key={`${item.code}-${index}`}><Severity diagnostic={item} /> {item.message}{item.line != null && ` (line ${item.line})`}</li>
-                    ))}
-                  </ul>}
-                  {review.check.security.length > 0 && <div className="config-security">
-                    <h4>These changes can run code or widen what the agent may do</h4>
-                    <ul>{review.check.security.map((change, index) => <li key={index}><strong>{change.area}:</strong> {change.description}</li>)}</ul>
-                    <label>
-                      <input type="checkbox" checked={review.acknowledged}
-                        onChange={(event) => setReview({ ...review, acknowledged: event.target.checked })} />
-                      I understand these changes.
-                    </label>
-                  </div>}
-                  {review.check.secrets.length > 0 && <div className={`config-secrets${review.check.sharedSecretRisk ? " shared" : ""}`}>
-                    <h4>Possible credentials on added lines</h4>
-                    <ul>{review.check.secrets.map((secret, index) => <li key={index}>{secret.kind} on line {secret.line}</li>)}</ul>
-                    <p>{review.check.sharedSecretRisk
-                      ? `This file may reach version control (${SHARING_LABEL[review.check.sharing].toLowerCase()}). Consider an environment variable or a personal file instead.`
-                      : "You can still save; this is a warning only."}</p>
-                  </div>}
-                  <ul className="config-disclosure">
-                    {(inventory?.disclosure ?? []).map((line) => <li key={line}>{line}</li>)}
-                  </ul>
-                  <div className="config-review-actions">
-                    <button type="button" className="config-button" onClick={() => setReview(null)}>Back to editing</button>
-                    <button type="button" className="config-button primary"
-                      disabled={review.saving || review.check.blocked != null || !review.acknowledged || (review.check.unchanged && open.doc.exists)}
-                      onClick={() => void confirmSave()}>
-                      {review.saving ? "Saving…" : open.doc.exists ? "Save" : "Create file"}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className={`config-workspace mode-${open.format === "markdown" ? mode : "source"}`}>
-                  {analysis?.frontmatter && analysis.frontmatter.length > 0 && (
-                    <dl className="config-frontmatter" aria-label="Frontmatter">
-                      {analysis.frontmatter.map((field) => <div key={field.key} className={field.known ? "" : "unknown"}>
-                        <dt>{field.key}</dt>
-                        <dd title={field.known ? undefined : "Not a field this agent reads"}>{field.value}</dd>
-                      </div>)}
-                    </dl>
-                  )}
-                  <div className="config-panes">
-                    {(open.format !== "markdown" || mode !== "preview") && (
-                      <CodeEditor key={open.targetId} value={text} format={open.format} readOnly={readOnly} onChange={updateText} label={`Edit ${open.label}`} />
-                    )}
-                    {open.format === "markdown" && mode !== "source" && (
-                      // micromark output with raw HTML disabled; images and link targets removed.
-                      <article className="config-preview" aria-label="Preview" dangerouslySetInnerHTML={{ __html: previewHtml }} />
-                    )}
-                  </div>
-                  {analysis && analysis.diagnostics.length > 0 && <ul className="config-findings">
-                    {analysis.diagnostics.map((item, index) => (
-                      <li key={`${item.code}-${index}`}><Severity diagnostic={item} /> <code>{item.code}</code> {item.message}{item.line != null && ` (line ${item.line})`}</li>
-                    ))}
-                  </ul>}
-                </div>
-              )}
-
-              {historyOpen && <div className="config-history" aria-label="History">
-                <div className="config-pane-head">
-                  <h3>History</h3>
-                  <small>Kept in {inventory?.historyRoot ?? "config-history"}</small>
-                </div>
-                {snapshots == null ? <p className="config-muted">Loading…</p> : snapshots.length === 0 ? (
-                  <p className="config-muted">No earlier versions yet. One is kept every time you save.</p>
-                ) : (
-                  <ul>
-                    {snapshots.map((snapshot) => <li key={snapshot.id}>
-                      <button type="button" aria-pressed={selectedSnapshot?.snapshot.id === snapshot.id} onClick={() => void selectSnapshot(snapshot)}>
-                        <span>{new Date(snapshot.createdAt).toLocaleString()}</span>
-                        <small>before {snapshot.reason} · {snapshot.bytes == null ? "file did not exist" : formatBytes(snapshot.bytes)}</small>
-                      </button>
-                    </li>)}
-                  </ul>
-                )}
-                {selectedSnapshot && <>
-                  <DiffView before={selectedSnapshot.text ?? ""} after={open.doc.text} format={open.format}
-                    beforeLabel={selectedSnapshot.text == null ? "(did not exist)" : "Saved version"} afterLabel="On disk now" />
-                  <div className="config-review-actions">
-                    {dirty && <small>Save or discard your edits before restoring.</small>}
-                    <button type="button" className="config-button primary" disabled={busy || dirty || readOnly} onClick={() => void restoreSnapshot()}>
-                      {selectedSnapshot.text == null ? "Restore (removes the file)" : "Restore this version"}
-                    </button>
-                  </div>
-                </>}
-                <div className="config-review-actions">
-                  <button type="button" className="config-button danger" onClick={() => void purge("file")}>
-                    {purgeArmed === "file" ? "Confirm: delete this file’s history" : "Delete this file’s history"}
-                  </button>
-                  <button type="button" className="config-button danger" onClick={() => void purge("all")}>
-                    {purgeArmed === "all" ? "Confirm: delete all config history" : "Delete all config history"}
-                  </button>
-                </div>
-              </div>}
+          {panel === "new" && <form className="config-page config-new" onSubmit={(event) => { event.preventDefault(); if (chosenTemplate) void createNewFile(chosenTemplate); }}>
+            <h2>New file for {agentName(agent)}</h2>
+            {choices.length === 0 ? <p className="config-muted">Choose a project to add files to it.</p> : <>
+              <div className="config-choices" role="radiogroup" aria-label="Type of file">
+                {choices.map((template) => <label key={template.id}>
+                  <input type="radio" name="config-template" checked={template.id === chosenTemplate?.id} onChange={() => setNewTemplate(template.id)} />
+                  <span><strong>{template.label}</strong><small>{TEMPLATE_ABOUT[template.kind]} {template.scope === "user" ? "Applies to all your projects." : template.scope === "projectLocal" ? "Only for you, in this project." : ""}</small></span>
+                </label>)}
+              </div>
+              {chosenTemplate?.needsName && <label className="config-name">Name
+                <input type="text" placeholder="release-notes" value={newName} onChange={(event) => setNewName(event.target.value)} />
+              </label>}
+              <div className="config-actions">
+                <button type="submit" className="config-button primary" disabled={!chosenTemplate || (chosenTemplate.needsName && !newName.trim())}>Start writing</button>
+                <button type="button" className="config-quiet" onClick={() => setPanel("overview")}>Cancel</button>
+                <small>The file is created when you save it.</small>
+              </div>
             </>}
-          </main>
+          </form>}
 
-          <aside className="config-stack" aria-label="What loads">
-            <div className="config-pane-head">
-              <h2>What loads</h2>
-              {resolveFolder && <small title={resolveFolder}>in {projectName(resolveFolder)}</small>}
+          {panel === "file" && open && <div className="config-page config-file" role="region" aria-label="File">
+            <div className="config-file-head">
+              <div>
+                <h2>{open.label}</h2>
+                <p>{facts}</p>
+                <p className="config-path" title={open.doc.path}>{openedFile?.path ?? shortPath(open.doc.path, homeFolder(personal), project)}</p>
+                {seen && seen.sessionsSeen > 0 && <p className="config-evidence" title="Claude Code records files it loads later and the skills it uses. Files read at the start, and Codex’s per-file loading, are not recorded.">
+                  Recorded in {seen.sessionsSeen} of {seen.sessionsExamined} recent sessions
+                  {seen.invocations > 0 && ` · used ${seen.invocations} time${seen.invocations === 1 ? "" : "s"}`}
+                  {seen.lastSeen && ` · last ${formatActivity(seen.lastSeen)}`}
+                  {seen.fingerprintMatches === true && " · matches the file now"}
+                  {seen.fingerprintMatches === false && " · the file has changed since"}
+                </p>}
+              </div>
+              <div className="config-actions">
+                {readable && working && !historyOpen && <div className="config-segment" role="group" aria-label="View as">
+                  <button type="button" aria-pressed={shownMode === "read"} onClick={() => chooseMode("read")}>Read</button>
+                  <button type="button" aria-pressed={shownMode === "edit"} onClick={() => chooseMode("edit")}>{readOnly ? "Text" : "Edit"}</button>
+                  <button type="button" aria-pressed={shownMode === "split"} onClick={() => chooseMode("split")}>Side by side</button>
+                </div>}
+                {working && open.doc.exists && <button type="button" className="config-quiet" onClick={toggleHistory} aria-expanded={historyOpen}>
+                  {historyOpen ? "Close history" : `History${open.doc.snapshots > 0 ? ` (${open.doc.snapshots})` : ""}`}
+                </button>}
+                {open.doc.exists && <button type="button" className="config-quiet" onClick={reveal}>Show in folder</button>}
+              </div>
             </div>
-            {!resolveFolder ? (
-              <p className="config-muted">Choose a project to see what each agent loads when started there, in order.</p>
-            ) : resolving && !resolved ? (
-              <p className="config-muted" role="status">Resolving…</p>
-            ) : shownResolved.map((agent) => (
-              <StackPanel key={agent.agent} resolved={agent} evidence={evidence} openId={open?.targetId ?? null}
-                onOpen={(entry) => void openTarget(entry.targetId, entry.label, entry.path)} />
-            ))}
-            {resolveFolder && <p className="config-evidence-note">
-              Evidence comes from recent sessions in this folder. Claude Code records files it loads lazily and the
-              skills it uses; files loaded at startup, and Codex’s per-file loading, are not recorded, so no evidence
-              for them is expected.
-            </p>}
-          </aside>
+            {open.doc.editability.kind === "readOnly" && <p className="config-readonly-note">Read-only: {open.doc.editability.reason}.</p>}
+            {externalChange && working && <div className="config-callout" role="alert">
+              <div><strong>This file changed on disk while you were editing it</strong></div>
+              <button type="button" className="config-button" onClick={() => void showConflict()}>Compare</button>
+            </div>}
+
+            {conflict ? <>
+              <div className="config-body config-review" aria-label="Changed on disk">
+                <h3>The file on disk changed</h3>
+                <p>Something else saved this file after you opened it. Compare the two before deciding.</p>
+                <DiffView before={conflict.disk.text} after={text} format={open.format} beforeLabel="On disk now" afterLabel="Your version" />
+                <div className="config-actions end">
+                  <button type="button" className="config-quiet" onClick={() => setConflict(null)}>Back to editing</button>
+                  <button type="button" className="config-button" onClick={useDiskVersion}>Use the version on disk</button>
+                  <button type="button" className="config-button primary" onClick={() => void keepMine()}>Keep mine and review</button>
+                </div>
+              </div>
+            </> : review ? <>
+              <div className="config-body config-review" aria-label="Review changes">
+                <h3>{review.check.unchanged && open.doc.exists ? "No changes to save" : change}</h3>
+                {review.check.blocked && <p className="config-blocked" role="alert">Can’t save: {review.check.blocked}.</p>}
+                {securityAsk && <div className="config-callout stacked">
+                  <strong>These changes can run code or widen what the agent may do</strong>
+                  <ul>{review.check.security.map((item, index) => <li key={index}>{item.area}: {item.description}</li>)}</ul>
+                </div>}
+                {review.check.secrets.length > 0 && <div className={review.check.sharedSecretRisk ? "config-callout stacked bad" : "config-callout stacked"}>
+                  <strong>Possible credentials on added lines</strong>
+                  <ul>{review.check.secrets.map((secret, index) => <li key={index}>{secret.kind} on line {secret.line}</li>)}</ul>
+                  <p>{review.check.sharedSecretRisk
+                    ? `This file may reach version control (${SHARING_LABEL[review.check.sharing].toLowerCase()}). Consider an environment variable or a personal file instead.`
+                    : "You can still save. This is only a warning."}</p>
+                </div>}
+                <DiffView unified before={original} after={text} format={open.format}
+                  beforeLabel={open.doc.exists ? "On disk" : "(new file)"} afterLabel="After saving" />
+                <Findings items={review.check.analysis.diagnostics} />
+                <details className="config-details"><summary>What saving does</summary>
+                  <ul>{(personal?.disclosure ?? []).map((line) => <li key={line}>{line}</li>)}</ul>
+                </details>
+              </div>
+              <footer className="config-savebar">
+                <span>{open.doc.exists ? "The old version stays in history." : "This creates a new file."}</span>
+                <button type="button" className="config-quiet" onClick={() => setReview(null)}>Keep editing</button>
+                <button type="button" className="config-button primary"
+                  disabled={review.saving || review.check.blocked != null || (review.check.unchanged && open.doc.exists)}
+                  onClick={() => void confirmSave()}>
+                  {review.saving ? "Saving…" : securityAsk ? "Allow and save" : open.doc.exists ? "Save" : "Create file"}
+                </button>
+              </footer>
+            </> : historyOpen && open.doc.exists ? <div className="config-body config-history" aria-label="History">
+              {snapshots == null ? <p className="config-muted">Loading…</p> : snapshots.length === 0 ? (
+                <p className="config-muted">No earlier versions yet. One is kept every time you save.</p>
+              ) : <ul>
+                {snapshots.map((snapshot) => <li key={snapshot.id}>
+                  <button type="button" className="config-row" aria-pressed={selectedSnapshot?.snapshot.id === snapshot.id} onClick={() => void selectSnapshot(snapshot)}>
+                    <span className="config-row-name">{new Date(snapshot.createdAt).toLocaleString()}</span>
+                    <span className="config-row-side">before {snapshot.reason} · {snapshot.bytes == null ? "file did not exist" : formatBytes(snapshot.bytes)}</span>
+                  </button>
+                </li>)}
+              </ul>}
+              {selectedSnapshot && <>
+                <DiffView unified before={open.doc.text} after={selectedSnapshot.text ?? ""} format={open.format}
+                  beforeLabel="On disk now" afterLabel={selectedSnapshot.text == null ? "(did not exist)" : "After restoring"} />
+                <div className="config-actions end">
+                  {dirty && <small>Save or discard your edits before restoring.</small>}
+                  <button type="button" className="config-button primary" disabled={busy || dirty || readOnly} onClick={() => void restoreSnapshot()}>
+                    {selectedSnapshot.text == null ? "Restore (removes the file)" : "Restore this version"}
+                  </button>
+                </div>
+              </>}
+              {snapshots != null && snapshots.length > 0 && <div className="config-actions">
+                <button type="button" className="config-button danger" onClick={() => void purge("file")}>
+                  {purgeArmed === "file" ? "Confirm: delete this file’s history" : "Delete this file’s history"}
+                </button>
+              </div>}
+            </div> : <>
+              <div className={`config-body config-work ${shownMode}`}>
+                {shownMode !== "read" && <CodeEditor key={open.targetId} value={text} format={open.format} readOnly={readOnly} onChange={updateText} label={`Edit ${open.label}`} />}
+                {shownMode !== "edit" && <div className="config-reading">
+                  {analysis?.frontmatter && analysis.frontmatter.length > 0 && <dl className="config-pairs" aria-label="Frontmatter">
+                    {analysis.frontmatter.map((field) => <div key={field.key} className={field.known ? undefined : "unknown"}>
+                      <dt>{field.key}</dt>
+                      <dd>{field.value}{!field.known && <small> {agentName(open.doc.agent)} does not read this field.</small>}</dd>
+                    </div>)}
+                  </dl>}
+                  {open.format === "markdown"
+                    // micromark output with raw HTML disabled; images and link targets removed.
+                    ? <article className="config-preview" aria-label="Preview" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+                    : summary == null ? <p className="config-muted">This is not valid {open.format.toUpperCase()} yet, so it cannot be summarised.</p>
+                      : summary.length === 0 ? <p className="config-muted">This file does not set anything yet.</p>
+                        : <dl className="config-pairs mono" aria-label="Summary">
+                          {summary.map((item, index) => <div key={`${item.label}-${index}`}><dt>{item.label}</dt><dd>{item.lines.map((line, at) => <div key={at}>{line}</div>)}</dd></div>)}
+                        </dl>}
+                  {skillFiles.length > 0 && <section className="config-siblings"><h3>Also in this skill</h3>
+                    <div>{skillFiles.map((file) => <button key={file.artifact.targetId} type="button" className="config-button" title={file.path} onClick={() => openFile(file)}>{file.name}</button>)}</div>
+                  </section>}
+                </div>}
+              </div>
+              {analysis && analysis.diagnostics.length > 0 && <div className="config-notes"><Findings items={analysis.diagnostics} /></div>}
+              {canSave && <footer className="config-savebar">
+                <span>{open.doc.exists ? "Unsaved changes" : "Not created yet"}</span>
+                <button type="button" className="config-quiet" onClick={discardDraft}>Discard</button>
+                <button type="button" className="config-button primary" disabled={busy} onClick={() => void startReview()}>Review changes</button>
+              </footer>}
+            </>}
+          </div>}
+
+          {notice && <div className="config-toast" role="status">
+            <span>{notice.text}</span>
+            {notice.undo && <button type="button" className="config-quiet" onClick={() => { const { undo } = notice; setNotice(null); if (undo) void undoSave(undo); }}>Undo</button>}
+            <button type="button" className="config-quiet" onClick={() => setNotice(null)} aria-label="Dismiss notice">Close</button>
+          </div>}
         </div>
-      )}
+      </div>
     </section>
   );
-}
-
-function StackPanel({ resolved, evidence, openId, onOpen }: {
-  resolved: ResolvedConfig;
-  evidence: Record<string, ConfigEvidence>;
-  openId: string | null;
-  onOpen: (entry: ConfigStackEntry) => void;
-}) {
-  const settings = resolved.settings;
-  const settingCount = settings.values.length + settings.permissions.length + settings.hooks.length + settings.mcpServers.length;
-  return <section className="config-agent-stack" aria-label={`${agentName(resolved.agent)} stack`}>
-    <h3><AgentMark agent={resolved.agent} /> {agentName(resolved.agent)}</h3>
-    {resolved.stack.length === 0 ? <p className="config-muted">Nothing is loaded from files here.</p> : (
-      <ol>
-        {resolved.stack.map((entry, index) => {
-          const seen = evidence[entry.targetId];
-          const problems = entry.imports.filter((edge) => edge.status !== "loaded");
-          return <li key={`${entry.targetId}-${index}`} className={`config-stack-entry status-${entry.status.kind}${openId === entry.targetId ? " active" : ""}`}
-            style={{ paddingLeft: `${8 + entry.depth * 14}px` }}>
-            <button type="button" onClick={() => onOpen(entry)} title={entry.path}>
-              {entry.depth > 0 && <span className="config-import-mark" aria-label="imported">↳ </span>}
-              <span className="config-row-label">{entry.label}</span>
-              <span className="config-stack-tokens">~{formatTokens(entry.estimatedTokens)}</span>
-            </button>
-            <div className="config-stack-meta">
-              <span>{SCOPE_LABEL[entry.scope]}</span>
-              <span>{TIMING_LABEL[entry.timing]}</span>
-              <span className={`config-status ${entry.status.kind}`} title={statusDetail(entry.status)}>{statusText(entry.status)}</span>
-            </div>
-            {problems.length > 0 && <ul className="config-import-problems">
-              {problems.map((edge) => <li key={`${edge.line}-${edge.written}`}>@{edge.written} (line {edge.line}): {edge.status === "needsApproval" ? "outside the project; Claude asks before loading" : edge.status === "tooDeep" ? "too deeply nested" : edge.status}</li>)}
-            </ul>}
-            {seen && seen.sessionsSeen > 0 && <p className="config-evidence">
-              Recorded in {seen.sessionsSeen} of {seen.sessionsExamined} recent sessions
-              {seen.invocations > 0 && ` · used ${seen.invocations} time${seen.invocations === 1 ? "" : "s"}`}
-              {seen.lastSeen && ` · last ${formatActivity(seen.lastSeen)}`}
-              {seen.fingerprintMatches === true && " · matches the file now"}
-              {seen.fingerprintMatches === false && " · the file has changed since"}
-            </p>}
-          </li>;
-        })}
-      </ol>
-    )}
-    {resolved.diagnostics.length > 0 && <ul className="config-findings">
-      {resolved.diagnostics.map((item, index) => (
-        <li key={`${item.code}-${index}`}><Severity diagnostic={item} /> <code>{item.code}</code> {item.message}
-          {item.path && <small title={item.path}> · {item.path.split(/[\\/]/).pop()}{item.line != null && `:${item.line}`}</small>}
-        </li>
-      ))}
-    </ul>}
-    {settingCount > 0 && <details className="config-settings">
-      <summary>Settings applied ({settingCount})</summary>
-      {settings.permissions.length > 0 && <><h4>Permissions</h4><ul>
-        {settings.permissions.map((rule, index) => <li key={index}><span className={`config-permission ${rule.list}`}>{rule.list}</span> <code>{rule.rule}</code> <small>{SCOPE_LABEL[rule.scope]}</small></li>)}
-      </ul></>}
-      {settings.hooks.length > 0 && <><h4>Hooks</h4><ul>
-        {settings.hooks.map((hook, index) => <li key={index}>{hook.event}{hook.matcher && ` (${hook.matcher})`}: <code>{hook.target}</code> <small>{SCOPE_LABEL[hook.scope]}</small></li>)}
-      </ul></>}
-      {settings.mcpServers.length > 0 && <><h4>MCP servers</h4><ul>
-        {settings.mcpServers.map((server, index) => <li key={index} className={server.overridden ? "overridden" : ""}>
-          {server.name} · {server.transport} · <code>{server.target}</code>{!server.enabled && " · disabled"}
-          {server.envKeys.length > 0 && <small> · env: {server.envKeys.join(", ")}</small>}
-        </li>)}
-      </ul></>}
-      {settings.values.length > 0 && <><h4>Values</h4><ul>
-        {settings.values.map((value, index) => <li key={index} className={value.overridden ? "overridden" : ""}>
-          <code>{value.key}</code> = <code>{value.value}</code> <small>{SCOPE_LABEL[value.scope]}{value.locked && " · locked by policy"}{value.overridden && " · overridden"}</small>
-        </li>)}
-      </ul></>}
-    </details>}
-    {resolved.limitations.length > 0 && <ul className="config-limitations">
-      {resolved.limitations.map((line) => <li key={line}>{line}</li>)}
-    </ul>}
-  </section>;
 }

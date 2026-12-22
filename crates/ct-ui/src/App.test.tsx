@@ -2357,7 +2357,7 @@ describe("Config destination", () => {
     expect(await screen.findByRole("heading", { name: "Config", level: 1 })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Overview" })).toBeNull();
     expect(screen.getByRole("button", { name: "Config" }).getAttribute("aria-pressed")).toBe("true");
-    expect(await screen.findByRole("button", { name: /Claude Code\s*CLAUDE\.md/ })).toBeTruthy();
+    expect(await within(screen.getByRole("complementary", { name: "Configuration files" })).findByRole("button", { name: /^CLAUDE\.md All projects/ })).toBeTruthy();
 
     // Returning to the session hides Config without discarding it.
     fireEvent.click(screen.getByRole("button", { name: /^Return to/ }));
@@ -2374,7 +2374,7 @@ describe("Config destination", () => {
     fireEvent.click(screen.getByText("Session details"));
     fireEvent.click(screen.getByRole("button", { name: "Config for this folder" }));
     await waitFor(() => expect(mockedApi.getConfigInventory).toHaveBeenCalledWith(demoSessions[0].project));
-    expect(await screen.findByRole("region", { name: "Claude Code stack" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "What Claude Code reads, in order" })).toBeTruthy();
   });
 
   it("opens an instruction file from the Context tab in Config", async () => {
@@ -2395,7 +2395,7 @@ describe("Config destination", () => {
     expect(items.getAllByRole("button", { name: "Open in Config" })).toHaveLength(1);
     fireEvent.click(items.getByRole("button", { name: "Open in Config" }));
     await waitFor(() => expect(mockedApi.readConfig).toHaveBeenCalledWith("demo-project-claude"));
-    expect(await screen.findByRole("textbox", { name: "Edit CLAUDE.md" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "CLAUDE.md", level: 2 })).toBeTruthy();
   });
 
   it("offers Config in the command palette", async () => {

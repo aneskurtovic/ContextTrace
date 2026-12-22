@@ -17,7 +17,7 @@ function label(option: ProjectOption): string {
   return `${option.label}${option.directoryState === 'missing' ? ' · folder missing' : ''} · ${option.count}`;
 }
 
-export default function ProjectPicker({ options, value, onChange, ariaLabel = 'Filter sessions by project', anyLabel = 'All projects', compact = false }: {
+export default function ProjectPicker({ options, value, onChange, ariaLabel = 'Filter sessions by project', anyLabel = 'All projects', compact = false, onBrowse }: {
   options: ProjectOption[];
   value: ProjectFilter;
   onChange: (value: ProjectFilter) => void;
@@ -26,6 +26,8 @@ export default function ProjectPicker({ options, value, onChange, ariaLabel = 'F
   anyLabel?: string;
   /** Only the list itself, without the visibility controls. */
   compact?: boolean;
+  /** Offers a folder that is not in the list. */
+  onBrowse?: () => void;
 }) {
   const [preferences, setPreferences] = useState(readPreferences);
   const [expanded, setExpanded] = useState(false);
@@ -51,6 +53,10 @@ export default function ProjectPicker({ options, value, onChange, ariaLabel = 'F
     <select aria-label={ariaLabel} value={value.kind === 'path' ? value.path : value.kind}
       onChange={(event) => {
         const chosen = event.target.value;
+        if (chosen === 'browse') {
+          onBrowse?.();
+          return;
+        }
         onChange(chosen === 'any' || chosen === 'unrecorded' || chosen === 'temporary' ? { kind: chosen } : { kind: 'path', path: chosen });
       }}>
       <option value="any">{anyLabel}</option>
@@ -64,6 +70,7 @@ export default function ProjectPicker({ options, value, onChange, ariaLabel = 'F
       {expanded && folded.length > 0 && <optgroup label="Temporary workspaces">
         {folded.map((option) => <option key={option.path} value={option.path!} title={option.path!}>{label(option)}</option>)}
       </optgroup>}
+      {onBrowse && <option value="browse">Choose another folder…</option>}
     </select>
     {!compact && <div className="project-controls">
       {temporary.length > 0 && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
