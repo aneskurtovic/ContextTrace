@@ -51,8 +51,9 @@ struct StoredNotifications {
     next_id: u64,
 }
 
-/// The file's size and modification time, or `None` while there is no file.
-type FileStamp = Option<(u64, SystemTime)>;
+/// The file's size, modification time and identity, or `None` while there is no
+/// file.
+type FileStamp = Option<(u64, SystemTime, u64)>;
 
 /// The state as last read or written, and the file it was read from or
 /// written to.
@@ -345,11 +346,24 @@ fn io_error(path: &Path, error: std::io::Error) -> PortError {
     PortError::Io(format!("{}: {error}", path.display()))
 }
 
+/// Every write replaces the file, so a new inode shows a change that the size
+/// and time miss: some Linux filesystems stamp all writes within one clock tick
+/// alike. Windows times are fine enough on their own.
+#[cfg(unix)]
+fn file_identity(metadata: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(metadata)
+}
+
+#[cfg(not(unix))]
+fn file_identity(_: &fs::Metadata) -> u64 {
+    0
+}
+
 fn file_stamp(path: &Path) -> PortResult<FileStamp> {
     match fs::metadata(path) {
         Ok(metadata) => {
             let modified = metadata.modified().map_err(|error| io_error(path, error))?;
-            Ok(Some((metadata.len(), modified)))
+            Ok(Some((metadata.len(), modified, file_identity(&metadata))))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io_error(path, error)),
@@ -671,6 +685,30 @@ mod tests {
         store.write_unlocked(&state).unwrap();
         assert!(store.records(None, 10).unwrap().is_empty());
         assert!(store.read_unlocked().unwrap().records.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_of_the_same_size_and_time_is_noticed() {
+        let scratch = Scratch::new();
+        let ours = FileNotificationStore::at(&scratch.0);
+        ours.insert(&candidate("event"), now_ms(), false).unwrap();
+        let path = ours.state_path();
+        let before = fs::metadata(&path).unwrap();
+
+        let mut state = ours.read_unlocked().unwrap();
+        state.records[0].candidate.title = "Context COMPACTED".into();
+        ours.write_unlocked(&state).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), before.len());
+
+        let seen = ours.records(None, 10).unwrap();
+        assert_eq!(seen[0].candidate.title, "Context COMPACTED");
     }
 
     #[test]
