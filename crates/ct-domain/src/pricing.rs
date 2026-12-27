@@ -10,6 +10,9 @@ pub struct ModelRate {
     pub input_per_million: u64,
     pub cache_read_per_million: u64,
     pub cache_write_per_million: u64,
+    /// Optional for legacy flat-rate contracts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_per_million: Option<u64>,
     pub output_per_million: u64,
 }
 

@@ -9,7 +9,7 @@ use ct_domain::pricing::{ModelRate, PriceQuote, PricingProvider, QuoteError};
 use ct_domain::TokenUsage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -243,7 +243,10 @@ impl PricingProvider for LiteLlmPricing {
         } else {
             "Current list-price estimate; the request has no timestamp, so historical pricing cannot be established."
         }.to_string();
-        warning.push_str(" Standard text-token rates; subscriptions, negotiated discounts, service tiers, tools and media fees are not included. Cache writes use the catalog's default duration.");
+        warning.push_str(" Standard text-token rates; subscriptions, negotiated discounts, service tiers, tools and media fees are not included.");
+        if usage.cache_creation.unwrap_or(0) > 0 && usage.cache_creation_1h.is_none() {
+            warning.push_str(" Cache write duration breakdown missing or inconsistent. The default rate may underestimate 1-hour writes.");
+        }
         if stale {
             warning.push_str(&format!(
                 " Offline or refresh failed: cached catalog index from {} is stale.",
@@ -373,12 +376,23 @@ fn is_cache_duration_variant(size: &str) -> bool {
 }
 
 fn resolve_rate(catalog: &Value, name: &str, usage: TokenUsage) -> Result<ModelRate, String> {
-    // Exact IDs only. In particular, gpt-4.1-mini must never inherit gpt-4.1.
-    // Provider-qualified IDs retain their provider; no suffix/provider guessing.
-    let name = name.trim().to_ascii_lowercase();
-    let model = catalog
-        .get(&name)
-        .ok_or("the upstream catalog has no exact match for this model")?;
+    // Exact IDs only, then follow only an explicit catalog alias. In particular,
+    // gpt-4.1-mini must never inherit gpt-4.1. Provider-qualified IDs retain
+    // their provider; no suffix/provider guessing.
+    let mut name = name.trim().to_ascii_lowercase();
+    let mut visited = BTreeSet::new();
+    let model = loop {
+        if !visited.insert(name.clone()) {
+            return Err("the upstream catalog contains a cyclic model alias".into());
+        }
+        let model = catalog
+            .get(&name)
+            .ok_or("the upstream catalog has no exact match for this model")?;
+        match model.get("alias_of").and_then(Value::as_str) {
+            Some(target) if !target.is_empty() => name = target.to_ascii_lowercase(),
+            _ => break model,
+        }
+    };
     if name == "sample_spec" {
         return Err("catalog schema is not a model".into());
     }
@@ -401,8 +415,7 @@ fn resolve_rate(catalog: &Value, name: &str, usage: TokenUsage) -> Result<ModelR
                     .and_then(|s| s.strip_suffix("_tokens"))
                 {
                     // `…_above_1hr_above_200k_tokens` prices a longer cache
-                    // retention at that context size. Cache writes use the
-                    // catalog's default duration, so these are not tiers here.
+                    // retention at that context size. Resolve it separately.
                     if is_cache_duration_variant(size) {
                         continue;
                     }
@@ -442,12 +455,51 @@ fn resolve_rate(catalog: &Value, name: &str, usage: TokenUsage) -> Result<ModelR
         input_per_million: price("input_cost_per_token", usage.input)?,
         output_per_million: price("output_cost_per_token", usage.output)?,
         cache_read_per_million: price("cache_read_input_token_cost", usage.cache_read)?,
-        cache_write_per_million: price("cache_creation_input_token_cost", usage.cache_creation)?,
+        cache_write_per_million: price(
+            "cache_creation_input_token_cost",
+            usage
+                .cache_creation
+                .map(|n| n.saturating_sub(usage.cache_creation_1h.unwrap_or(0))),
+        )?,
+        cache_write_1h_per_million: if usage.cache_creation_1h.unwrap_or(0) > 0 {
+            Some(price(
+                "cache_creation_input_token_cost_above_1hr",
+                usage.cache_creation_1h,
+            )?)
+        } else {
+            None
+        },
     })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn long_write_rates_are_required_and_follow_context_tiers() {
+        let mut catalog = serde_json::json!({"claude":{"cache_creation_input_token_cost":0.000005,"cache_creation_input_token_cost_above_1hr":0.000008,"cache_creation_input_token_cost_above_1hr_above_100k_tokens":0.000010}});
+        let mut usage = TokenUsage {
+            cache_creation: Some(100000),
+            cache_creation_1h: Some(1),
+            ..Default::default()
+        };
+        let rate = resolve_rate(&catalog, "claude", usage).unwrap();
+        assert_eq!(rate.cache_write_per_million, 5000000);
+        assert_eq!(rate.cache_write_1h_per_million, Some(8000000));
+        usage.cache_creation = Some(100001);
+        assert_eq!(
+            resolve_rate(&catalog, "claude", usage)
+                .unwrap()
+                .cache_write_1h_per_million,
+            Some(10000000)
+        );
+        catalog["claude"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cache_creation_input_token_cost_above_1hr");
+        usage.cache_creation = Some(1);
+        assert!(resolve_rate(&catalog, "claude", usage).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -465,8 +517,20 @@ mod tests {
             "gpt-6-sol",
             "gpt-6-astra",
             "gpt-6.1-sol",
+            "gpt-6.1-terra",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
+            "gpt-6.3-astra",
+            "gpt-astra-latest",
+            "gpt-sol-latest",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-haiku-5-5",
             "claude-haiku-4-5-20251001",
         ] {
             for input in [1000, 300_000] {
@@ -512,6 +576,18 @@ mod tests {
         .unwrap();
         assert_eq!(rate.input_per_million, 400_000);
         assert!(resolve_rate(&catalog, "gpt-4.1-mini-new", TokenUsage::default()).is_err());
+        let aliases = json!({
+            "gpt-astra-latest": {"alias_of": "gpt-6.3-astra"},
+            "gpt-6.3-astra": {"input_cost_per_token": 0.000008, "output_cost_per_token": 0.00004},
+            "loop-a": {"alias_of": "loop-b"},
+            "loop-b": {"alias_of": "loop-a"}
+        });
+        let alias = resolve_rate(&aliases, "gpt-astra-latest", TokenUsage::default()).unwrap();
+        assert_eq!(alias.input_per_million, 8_000_000);
+        assert_eq!(
+            resolve_rate(&aliases, "loop-a", TokenUsage::default()).unwrap_err(),
+            "the upstream catalog contains a cyclic model alias"
+        );
         assert!(resolve_rate(&catalog, "openrouter/gpt-4.1", TokenUsage::default()).is_err());
         let rate = resolve_rate(
             &catalog,
@@ -566,6 +642,11 @@ mod tests {
             resolve_rate(&catalog, "unknown", usage(1000)).unwrap_err(),
             "unsupported context pricing threshold"
         );
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/pricing/litellm-text-prices.json"))
+                .unwrap();
+        let opus = resolve_rate(&fixture["models"], "claude-opus-5-6", usage(1000)).unwrap();
+        assert_eq!(opus.cache_write_per_million, 5_000_000);
         assert!(is_cache_duration_variant("12hr_above_272k"));
         assert!(is_cache_duration_variant("1hr_above_100k"));
         assert!(!is_cache_duration_variant("272k"));

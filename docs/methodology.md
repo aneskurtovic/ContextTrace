@@ -16,7 +16,12 @@ can tokenize eligible plain-text Codex items. Structured, encrypted, oversized
 and image-bearing content cannot always be represented by plain-text token
 counts and remains estimated or unavailable. Claude Code item sizes are
 estimates because a matching local tokenizer is not available; reported turn
-totals can still be observed.
+totals can still be observed. Anthropic documents that Claude 4.7 and later
+models produce approximately 30% more tokens for the same text, with the exact
+change depending on content and workload. ContextTrace does not apply a fixed
+multiplier: its per-turn item estimates are calibrated to reported totals,
+while configuration estimates remain size comparisons and can differ from a
+newer model's actual count. See Anthropic's [token counting guidance](https://platform.claude.com/docs/en/build-with-claude/token-counting).
 
 The command output identifies confidence. Exact mode is not supported for
 Claude Code and refuses rather than relabeling an estimate as exact.

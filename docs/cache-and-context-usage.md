@@ -40,8 +40,15 @@ revisions work offline. Missing history, prices or required usage leave
 turns unpriced and disable the forecast. Input and output scenario caps do
 not fill missing usage. Price lookups fetch public catalog data without
 uploading session content or model names. Estimates cover standard text-token
-API list prices. Subscription charges, negotiated rates, tool and media fees,
-and nondefault cache durations are outside their scope.
+API list prices. Subscription charges, negotiated rates, and tool and media fees
+are outside their scope.
+
+For Claude, ContextTrace uses the [reported cache durations](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+when the five-minute and one-hour counts add up to the total writes.
+If the split is incomplete or inconsistent, the estimate uses the default rate
+and warns that it may understate the cost. A known one-hour write with no
+matching catalog rate leaves the turn unpriced. Explicit flat-rate contracts
+still apply to all writes unless they specify `cache_write_1h_per_million`.
 
 ## Local contract rates
 

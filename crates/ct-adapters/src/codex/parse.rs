@@ -1256,6 +1256,7 @@ fn translate_event_msg(
                 // `last_token_usage` is by definition one request, which is why
                 // this adapter reads it rather than `total_token_usage`.
                 api_calls: Some(1),
+                cache_creation_1h: None,
             })
         }
         Some(other) if KNOWN_EVENT_MESSAGES.contains(&other) => EventKind::SessionEvent {
