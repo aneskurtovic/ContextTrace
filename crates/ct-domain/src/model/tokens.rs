@@ -179,7 +179,7 @@ impl TokenUsage {
     pub fn context_utilisation(&self) -> Option<f32> {
         let used = self.prompt_tokens()?;
         let window = self.context_window?;
-        (window > 0).then(|| used as f32 / window as f32)
+        (window > 0).then_some(used as f32 / window as f32)
     }
 }
 
