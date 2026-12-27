@@ -177,7 +177,7 @@ fn cache_usage(session: &AgentSession) -> CacheUsageReport {
         }
     }
     report.cache_read_share =
-        (complete_input > 0).then(|| complete_reads as f64 / complete_input as f64);
+        (complete_input > 0).then_some(complete_reads as f64 / complete_input as f64);
     report
 }
 
