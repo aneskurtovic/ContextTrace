@@ -418,7 +418,7 @@ impl ContextSnapshot {
                 raw += raw_estimate as u64;
             }
         }
-        (raw > 0).then(|| scaled as f32 / raw as f32)
+        (raw > 0).then_some(scaled as f32 / raw as f32)
     }
 
     /// True when the residual is large enough to be worth interpreting as

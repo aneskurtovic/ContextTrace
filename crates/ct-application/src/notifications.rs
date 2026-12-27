@@ -163,7 +163,7 @@ fn utilisation(session: &AgentSession, turn: TurnNumber) -> Option<f32> {
         .usage
         .context_window
         .or(session.metadata().context_window)?;
-    (window > 0).then(|| used as f32 / window as f32)
+    (window > 0).then_some(used as f32 / window as f32)
 }
 
 fn raw_pressure_band(value: f32, settings: &NotificationSettings) -> PressureBand {
