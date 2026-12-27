@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"codex-exec-0180"}
+{"type":"turn.started","thread_id":"codex-exec-0180","turn_id":"turn-1"}
+{"type":"item.updated","thread_id":"codex-exec-0180","turn_id":"turn-1","item":{"id":"mcp-call-1","type":"mcp_tool_call","server":"fixture-server","tool":"long_task","status":"in_progress","progress":"Waiting for task approval"}}
+{"type":"turn.completed","thread_id":"codex-exec-0180","turn_id":"turn-1","usage":{"input_tokens":100,"output_tokens":5}}

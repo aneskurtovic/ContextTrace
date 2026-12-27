@@ -3,8 +3,8 @@
 Use the explicit CLI importer for saved presentation streams:
 
 ```powershell
-ct import capture.jsonl --surface codex-exec --producer-version 0.172.0
-ct import notifications.jsonl --surface codex-app-server --producer-version 0.171.0
+ct import capture.jsonl --surface codex-exec --producer-version 0.180.0
+ct import notifications.jsonl --surface codex-app-server --producer-version 0.180.0
 ct import capture.jsonl --surface claude-stream --producer-version 2.1.332
 ```
 
@@ -48,7 +48,9 @@ diffs, and exact recount are therefore unavailable. The report has no invented
 context turns and states these limits explicitly.
 
 The fixture catalog records reviewed local Codex 0.161.0 and Claude 2.1.293
-stdout captures separately from persisted captures. The newer Codex exec
-0.172.0, app-server 0.171.0 and Claude 2.1.332 fixtures are synthetic protocol
-contracts. See the [compatibility review](FORMAT-COMPATIBILITY.md#compatibility-review-on-2026-11-27)
-for their source evidence and remaining acceptance.
+stdout captures separately from persisted captures. Codex exec 0.172.0,
+app-server 0.171.0 and Claude stream 2.1.332 fixtures are synthetic protocol
+contracts. The Codex exec and app-server 0.180.0 fixtures are also synthetic;
+they cover MCP task progress and do not claim real capture coverage. See the
+[compatibility review](FORMAT-COMPATIBILITY.md#compatibility-review-on-2026-12-27)
+for source evidence and remaining acceptance.

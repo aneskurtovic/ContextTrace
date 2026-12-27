@@ -136,6 +136,48 @@ which are now recognized as metadata outside model context:
 The `upstream-2.1.332.jsonl` and `upstream-2.1.352.jsonl` fixtures are
 synthetic.
 
+## Compatibility review on 2026-12-27
+
+Stable releases reviewed since the 2026-11-27 review: Codex CLI **0.173.0–0.180.0**
+and Claude Code **2.1.333–2.1.358**. The Codex 0.180.0 release adds progress
+updates for long-running MCP tool calls to `codex exec --json` and the
+app-server. The pinned 0.180.0 exec event processor emits these as
+`item.updated` with an MCP item `progress` string; app-server sends
+`item/mcpToolCall/progress` with a `message`. Both are presentation-stream
+evidence. MCP progress is transient and is not evidence that persisted
+rollouts contain the same updates. ContextTrace now retains the progress text
+in the corresponding timeline event label on both stream surfaces. The
+synthetic fixtures establish a parser contract only; no 0.180.0 real capture
+was used.
+
+Claude Code 2.1.354 added connector file transfer and `connector-downloads`
+storage. The persisted adapter already recognizes `system/files_persisted` as
+a metadata notice, but this review did not find a version-matched transcript
+or authoritative event-schema change for connector transfers. Versions
+2.1.355–2.1.358 publish reliability notes; 2.1.358's specific Windows `rm`
+change affects command safety behavior, not a documented transcript shape.
+No new Claude stream envelope or usage scope was documented in these release
+notes. This is release-note evidence, not real-session acceptance.
+
+Codex 0.178.0 expanded `codex exec --json` tool and subagent activity. Existing
+item normalization recognizes the documented item families and preserves
+unknown future item types as fidelity warnings. This review did not establish
+real 0.180.0 exec or app-server capture coverage. Persisted Codex evidence
+remains feature-matched only through the existing synthetic 0.172.0 protocol
+contract and reviewed local 0.161.0 capture.
+
+Sources: [Codex 0.180.0 release](https://github.com/openai/codex/releases/tag/rust-v0.180.0),
+[Codex CLI changelog](https://developers.openai.com/codex/changelog/),
+[tagged Codex exec JSONL event processor](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs),
+[Claude Code releases](https://github.com/anthropics/claude-code/releases), and
+[Claude Code changelog](https://code.claude.com/docs/en/changelog).
+
+The latest reviewed release checkpoints are Codex **0.180.0** for exec and
+app-server streams and Claude **2.1.358** for release notes. Persisted Claude
+format evidence still has no 2.1.358-matched capture, and rare Codex persisted
+shapes still lack feature-matched captures. Keep these gaps open; synthetic
+fixtures do not resolve them.
+
 ## Configuration loading rules
 
 The Config view and `ct config` read configuration files, not session logs,

@@ -143,6 +143,15 @@ impl StreamAdapter {
                             );
                             kind = finalized(item, false, &mut completed);
                         }
+                        "item.updated"
+                            if v.pointer("/item/type").and_then(Value::as_str)
+                                == Some("mcp_tool_call") =>
+                        {
+                            kind = lifecycle(&progress_subtype(
+                                &raw_type,
+                                v.pointer("/item/progress").and_then(Value::as_str),
+                            ));
+                        }
                         "item.started" | "item.updated" | "turn.failed" | "error" => {
                             kind = lifecycle(&raw_type)
                         }
@@ -175,6 +184,12 @@ impl StreamAdapter {
                                     .pointer("/tokenUsage/modelContextWindow")
                                     .and_then(Value::as_u64)
                                     .and_then(|n| n.try_into().ok());
+                            }
+                            "item/mcpToolCall/progress" => {
+                                kind = lifecycle(&progress_subtype(
+                                    &raw_type,
+                                    string(params, "message"),
+                                ));
                             }
                             method if APP_SERVER_NOTIFICATIONS.contains(&method) => {
                                 kind = lifecycle(&raw_type)
@@ -451,6 +466,12 @@ fn string<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 }
 fn lifecycle(s: &str) -> EventKind {
     EventKind::SessionEvent { subtype: s.into() }
+}
+fn progress_subtype(raw_type: &str, message: Option<&str>) -> String {
+    match message.filter(|message| !message.trim().is_empty()) {
+        Some(message) => format!("{raw_type}: {}", message.trim()),
+        None => raw_type.to_owned(),
+    }
 }
 fn message(role: MessageRole, text: String) -> EventKind {
     EventKind::Message {
