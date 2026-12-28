@@ -1,0 +1,4 @@
+{"method":"thread/started","params":{"threadId":"codex-app-0180","thread":{"id":"codex-app-0180"}}}
+{"method":"turn/started","params":{"threadId":"codex-app-0180","turn":{"id":"turn-1"}}}
+{"method":"item/mcpToolCall/progress","params":{"threadId":"codex-app-0180","turnId":"turn-1","itemId":"mcp-call-1","message":"Waiting for task approval"}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"codex-app-0180","tokenUsage":{"last":{"input_tokens":100,"output_tokens":5},"modelContextWindow":128000}}}

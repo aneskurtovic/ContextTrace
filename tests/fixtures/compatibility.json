@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "last_reviewed": "2026-11-27",
+  "last_reviewed": "2026-12-27",
   "fixtures_are": "redacted synthetic parser contracts unless provenance says otherwise",
   "surfaces": {
     "codex-persisted-rollout": {
@@ -82,6 +82,28 @@
       "version_basis": "pinned-upstream",
       "version_evidence": "rust-v0.171.0@ccf9be8cc458bd6b8336fe84d68d8893f2691a5e",
       "capabilities": ["notifications", "multimodal-input", "dynamic-tool-result", "unknown-event"]
+    },
+    {
+      "path": "tests/fixtures/streams/codex-exec-0.180.0.jsonl",
+      "agent": "codex",
+      "surface": "codex-exec",
+      "producer_version": "0.180.0",
+      "provenance": "synthetic",
+      "verification": "pinned-upstream-contract",
+      "version_basis": "pinned-upstream",
+      "version_evidence": "rust-v0.180.0@cc8ab2ea5654c15673ca3095fee461c88429a0c3",
+      "capabilities": ["mcp-task-progress", "scoped-usage"]
+    },
+    {
+      "path": "tests/fixtures/streams/codex-app-server-0.180.0.jsonl",
+      "agent": "codex",
+      "surface": "codex-app-server",
+      "producer_version": "0.180.0",
+      "provenance": "synthetic",
+      "verification": "pinned-upstream-contract",
+      "version_basis": "pinned-upstream",
+      "version_evidence": "rust-v0.180.0@cc8ab2ea5654c15673ca3095fee461c88429a0c3",
+      "capabilities": ["mcp-task-progress", "last-request-snapshot"]
     },
     {
       "path": "tests/fixtures/streams/claude-stream-2.1.332.jsonl",

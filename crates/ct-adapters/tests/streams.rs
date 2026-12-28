@@ -125,6 +125,36 @@ fn recent_stream_contracts_keep_presentation_events_and_report_future_types() {
         EventKind::SessionEvent { subtype } if subtype == "conversation_reset")));
     assert_eq!(claude.session.turn_count(), 0);
 }
+
+#[test]
+fn codex_0180_mcp_task_progress_is_visible_on_both_stream_surfaces() {
+    for (surface, filename, version, expected) in [
+        (
+            StreamSurface::CodexExec,
+            "codex-exec-0.180.0.jsonl",
+            "0.180.0",
+            "item.updated: Waiting for task approval",
+        ),
+        (
+            StreamSurface::CodexAppServer,
+            "codex-app-server-0.180.0.jsonl",
+            "0.180.0",
+            "item/mcpToolCall/progress: Waiting for task approval",
+        ),
+    ] {
+        let path = fixture(filename);
+        let report = StreamAdapter::new(path.parent().unwrap(), surface, version)
+            .import(&path)
+            .unwrap();
+        assert_eq!(report.session.unrecognised_total(), 0);
+        assert!(report.session.events().iter().any(|event| matches!(
+            &event.kind,
+            EventKind::SessionEvent { subtype } if subtype == expected
+        )));
+        assert_eq!(report.usage.len(), 1);
+        assert_eq!(report.usage[0].reported["input_tokens"], 100);
+    }
+}
 fn temporary(name: &str, text: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("ct-stream-{}-{name}.jsonl", std::process::id()));
     std::fs::write(&p, text).unwrap();
