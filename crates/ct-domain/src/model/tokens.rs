@@ -108,6 +108,9 @@ pub struct TokenUsage {
     pub input: Option<u32>,
     /// Tokens written into the prompt cache by this request. Anthropic only.
     pub cache_creation: Option<u32>,
+    /// Subset of cache_creation verified against both reported duration buckets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_1h: Option<u32>,
     /// Tokens served from the prompt cache. Anthropic reports this; Codex
     /// reports the analogous `cached_input_tokens`.
     pub cache_read: Option<u32>,
@@ -176,7 +179,7 @@ impl TokenUsage {
     pub fn context_utilisation(&self) -> Option<f32> {
         let used = self.prompt_tokens()?;
         let window = self.context_window?;
-        (window > 0).then(|| used as f32 / window as f32)
+        (window > 0).then_some(used as f32 / window as f32)
     }
 }
 

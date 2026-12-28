@@ -1219,6 +1219,12 @@ pub(crate) fn usage_from_message(v: &Value) -> Option<TokenUsage> {
     Some(TokenUsage {
         input: u32_field(chosen, "input_tokens"),
         cache_creation: u32_field(chosen, "cache_creation_input_tokens"),
+        cache_creation_1h: chosen.get("cache_creation").and_then(|split| {
+            let short = u32_field(split, "ephemeral_5m_input_tokens")?;
+            let long = u32_field(split, "ephemeral_1h_input_tokens")?;
+            let total = u32_field(chosen, "cache_creation_input_tokens")?;
+            (short.checked_add(long)? == total).then_some(long)
+        }),
         cache_read: u32_field(chosen, "cache_read_input_tokens"),
         // Output is genuinely produced by every call, so the total is the sum
         // the log already gives us -- unlike the input side, it is not a
@@ -1244,6 +1250,26 @@ fn prompt_sum(v: &Value) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cache_duration_requires_a_complete_consistent_split() {
+        for (split, expected) in [
+            (
+                json!({"ephemeral_5m_input_tokens": 3,"ephemeral_1h_input_tokens": 7}),
+                Some(7),
+            ),
+            (
+                json!({"ephemeral_5m_input_tokens": 3,"ephemeral_1h_input_tokens": 8}),
+                None,
+            ),
+            (json!({"ephemeral_1h_input_tokens": 7}), None),
+            (json!(null), None),
+        ] {
+            let usage = usage_from_message(&json!({"message":{"usage":{"cache_creation_input_tokens":10,"cache_creation":split}}})).unwrap();
+            assert_eq!(usage.cache_creation, Some(10));
+            assert_eq!(usage.cache_creation_1h, expected);
+        }
+    }
+
     use super::*;
     #[test]
     fn response_boundary_includes_blocks_without_usage_before_the_report() {

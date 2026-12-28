@@ -177,7 +177,7 @@ fn cache_usage(session: &AgentSession) -> CacheUsageReport {
         }
     }
     report.cache_read_share =
-        (complete_input > 0).then(|| complete_reads as f64 / complete_input as f64);
+        (complete_input > 0).then_some(complete_reads as f64 / complete_input as f64);
     report
 }
 
@@ -482,6 +482,18 @@ fn category_totals() -> Vec<CostCategory> {
 }
 
 fn usage_cost(usage: TokenUsage, rate: ModelRate) -> Vec<CostCategory> {
+    let writes = usage.cache_creation.unwrap_or(0);
+    let long = usage
+        .cache_creation_1h
+        .filter(|&n| n <= writes)
+        .unwrap_or(0);
+    let long_rate = rate
+        .cache_write_1h_per_million
+        .unwrap_or(rate.cache_write_per_million);
+    // Round once per category, including mixed-duration writes.
+    let write_cost = (u128::from(writes - long) * u128::from(rate.cache_write_per_million)
+        + u128::from(long) * u128::from(long_rate))
+        / 1_000_000;
     [
         (
             "input",
@@ -508,7 +520,11 @@ fn usage_cost(usage: TokenUsage, rate: ModelRate) -> Vec<CostCategory> {
     .map(|(name, tokens, rate)| CostCategory {
         name,
         tokens,
-        cost: MoneyMicros(tokens.saturating_mul(rate) / 1_000_000),
+        cost: MoneyMicros(if name == "cache-write" {
+            u64::try_from(write_cost).unwrap_or(u64::MAX)
+        } else {
+            tokens.saturating_mul(rate) / 1_000_000
+        }),
         confidence: "estimated",
     })
     .collect()
@@ -516,6 +532,44 @@ fn usage_cost(usage: TokenUsage, rate: ModelRate) -> Vec<CostCategory> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mixed_cache_writes_are_charged_once() {
+        let mut usage = TokenUsage {
+            cache_creation: Some(1000),
+            cache_creation_1h: Some(400),
+            ..Default::default()
+        };
+        let rate = ModelRate {
+            input_per_million: 0,
+            output_per_million: 0,
+            cache_read_per_million: 0,
+            cache_write_per_million: 5000000,
+            cache_write_1h_per_million: Some(8000000),
+        };
+        let writes = |u, r| {
+            usage_cost(u, r)
+                .into_iter()
+                .find(|c| c.name == "cache-write")
+                .unwrap()
+        };
+        assert_eq!(writes(usage, rate).tokens, 1000);
+        assert_eq!(writes(usage, rate).cost.0, 6200);
+        assert_eq!(
+            writes(
+                usage,
+                ModelRate {
+                    cache_write_1h_per_million: None,
+                    ..rate
+                }
+            )
+            .cost
+            .0,
+            5000
+        );
+        usage.cache_creation_1h = None;
+        assert_eq!(writes(usage, rate).cost.0, 5000);
+    }
+
     use super::*;
     use ct_domain::{AgentKind, SessionId, SessionMetadata, Turn, TurnNumber};
 
@@ -536,6 +590,7 @@ mod tests {
                     output_per_million: 0,
                     cache_read_per_million: 0,
                     cache_write_per_million: 0,
+                    cache_write_1h_per_million: None,
                 },
                 version: if at.is_some() {
                     "historical"
@@ -676,6 +731,7 @@ mod tests {
                 input_per_million: 2,
                 cache_read_per_million: 3,
                 cache_write_per_million: 5,
+                cache_write_1h_per_million: None,
                 output_per_million: 7,
             },
         );
@@ -802,6 +858,7 @@ mod tests {
                     input_per_million: 1_000_000,
                     cache_read_per_million: 0,
                     cache_write_per_million: 0,
+                    cache_write_1h_per_million: None,
                     output_per_million: 2_000_000,
                 },
             }],

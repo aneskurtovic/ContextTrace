@@ -1081,6 +1081,7 @@ mod tests {
                     output_per_million: 1_000_000,
                     cache_read_per_million: 0,
                     cache_write_per_million: 0,
+                    cache_write_1h_per_million: None,
                 },
                 version: "test".into(),
                 source: "test".into(),
